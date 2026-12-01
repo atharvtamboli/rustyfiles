@@ -592,7 +592,7 @@ impl Controller {
                 let plan = self.plan(&mons);
                 if !self.foreign_said && plan.monitors.iter().any(|m| m.verdict == Verdict::Foreign) {
                     self.foreign_said = true;
-                    w.warn("taskbar: another toolbar reserves room on a monitor (or the taskbar is not at the bottom); its work area is left alone and the taskbar's strip stays there");
+                    w.warn("taskbar: another toolbar reserves room on a monitor (or the taskbar edge is ambiguous); its work area is left alone and the taskbar's strip stays there");
                 }
                 if !plan.any_ours() {
                     return;
