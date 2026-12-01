@@ -57,5 +57,9 @@ jobs:
             Write-Host "Release already exists; use the build artifact for this revision."
             exit 0
           }
+          git tag $tag $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push origin "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           vpk upload github --repoUrl "https://github.com/$env:GITHUB_REPOSITORY" --token $env:GH_TOKEN --publish --releaseName "RustyFiles - Atharv Edition ${{ steps.version.outputs.version }}" --tag $tag
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
