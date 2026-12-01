@@ -1,0 +1,61 @@
+name: Personal Windows release
+
+on:
+  push:
+    branches: [personal-edition]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: personal-release
+  cancel-in-progress: true
+
+jobs:
+  release:
+    if: github.repository == 'atharvtamboli/rustyfiles'
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test dock layout
+        run: |
+          cargo test --release --locked -p rf-win --lib dock::thin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked -p rf-app --lib dock::thin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows x64
+        run: cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard
+      - name: Collect binaries
+        run: |
+          New-Item -ItemType Directory publish | Out-Null
+          Copy-Item target/release/rustyfiles.exe, target/release/directlook.exe, target/release/rustyfiles-shellguard.exe, target/release/rustyfiles_dialog.dll, LICENSE publish
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustyfiles-atharv-windows-x64
+          path: publish/
+          if-no-files-found: error
+      - name: Package release
+        id: version
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          "version=$version" | Out-File -Append $env:GITHUB_OUTPUT
+          "tag=personal-v$version" | Out-File -Append $env:GITHUB_OUTPUT
+          dotnet tool install -g vpk --version 1.2.161
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          vpk pack -u rustyfiles-atharv -v $version -p publish -e rustyfiles.exe --packTitle "RustyFiles - Atharv Edition" --packAuthors "Özer Güzel, Atharv Tamboli" -i crates/rf-app/assets/rustyfiles.ico -s crates/rf-app/assets/splash.gif --splashProgressColor "#ff6a1a"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Publish fork release
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release already exists; use the build artifact for this revision."
+            exit 0
+          }
+          vpk upload github --repoUrl "https://github.com/$env:GITHUB_REPOSITORY" --token $env:GH_TOKEN --publish --releaseName "RustyFiles - Atharv Edition ${{ steps.version.outputs.version }}" --tag $tag
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
