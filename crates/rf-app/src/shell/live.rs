@@ -271,7 +271,7 @@ fn sync_work_area(cx: &App) {
     }
     let home = super::taskbar_hide::current_band().unwrap_or_else(|| band_thickness(cx));
     let others = super::taskbar_hide::other_bands();
-    let edge = crate::dock::host::dock_edge(cx);
+    let edge = crate::dock::dock_edge(cx);
     let spawned = std::thread::Builder::new().name("rf-workarea-sync".into()).spawn(move || {
         let mut g = WORK.lock().unwrap_or_else(|p| p.into_inner());
         // (the monitors are looked at with the lock held: a thread that looked before waiting for the one ahead of it had the work
