@@ -328,7 +328,7 @@ impl RightIsland {
     fn wanted_width(&self, cx: &App) -> f32 {
         if super::host::vertical(cx) {
             let buttons = self.status_buttons(cx).len();
-            let status = if buttons == 0 { 0.0 } else { buttons as f32 * (plan::BUTTON + plan::RIGHT_GAP) + 2.0 * plan::RIGHT_SEP_GAP };
+            let status = plan::status_block(buttons);
             return 2.0 * plan::SIDE_PAD + status + plan::CLOCK_H + self.tray_extra + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
         }
         if self.mon.is_home() {
@@ -401,6 +401,7 @@ impl RightIsland {
         let k = super::host::size_on(self.mon, cx);
         let [ml, mt, ..] = super::host::insets_on(self.mon, Kind::Right, cx).margins;
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
+        let point = if super::host::vertical(cx) { (point.1, point.0) } else { point };
         let (width, height) = (self.wanted_width(cx), super::host::side_height_on(self.mon, cx));
         let controls = self.controls(cx);
         if super::empty::side_is_empty(width, height, &controls, point) {
@@ -425,8 +426,9 @@ impl RightIsland {
 
     /// The boxes of the island's controls, dock units from its glass's top left corner (`empty.rs`).
     fn controls(&self, cx: &App) -> Vec<[f32; 4]> {
+        let clock_width = if super::host::vertical(cx) { plan::CLOCK_H } else { plan::clock_width(&self.lines) };
         if self.mon.is_home() {
-            let mut c = super::empty::right_controls(plan::clock_width(&self.lines), super::tray_strip::shape(cx), self.tray_extra, self.status_buttons(cx).len());
+            let mut c = super::empty::right_controls(clock_width, super::tray_strip::shape(cx), self.tray_extra, self.status_buttons(cx).len());
             // the "Show desktop" strip after the bell (the last box), the island's full height
             if show_desktop_on(cx)
                 && let Some(bell) = c.last().copied()
@@ -435,7 +437,7 @@ impl RightIsland {
             }
             c
         } else {
-            super::empty::right_controls_secondary(plan::clock_width(&self.lines), self.content.bell)
+            super::empty::right_controls_secondary(clock_width, self.content.bell)
         }
     }
 
@@ -464,7 +466,7 @@ impl RightIsland {
     fn own_anchor(&self, which: OwnTip, cx: &App) -> Option<super::tray_tip::Anchor> {
         let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::dock_edge(cx));
         let unit = rf_win::dock::size::unit(super::host::home_work(cx)?.0, super::look::dock_size(cx));
-        let clock_w = plan::clock_width(&self.lines);
+        let clock_w = if super::host::vertical(cx) { plan::CLOCK_H } else { plan::clock_width(&self.lines) };
         let (controls, first_button) = if self.mon.is_home() {
             let shape = super::tray_strip::shape(cx);
             let cells = shape.map_or(0, |s| s.visible + usize::from(s.chevron));
@@ -499,7 +501,10 @@ impl RightIsland {
             _ => return None,
         };
         let d = |v: f32| rf_win::dock::layout::px(v, unit);
-        let rect = rf_win::dock::layout::Rect::from_xywh(glass.left + d(b[0]), glass.top + d(b[1]), d(b[2]), d(b[3]));
+        let edge = super::host::dock_edge(cx);
+        let logical = rf_win::dock::layout::edge_axes(glass, edge);
+        let down = (super::host::side_height_on(self.mon, cx) - rf_win::dock::layout::SIDE_HEIGHT) / 2.0;
+        let rect = rf_win::dock::layout::edge_axes(rf_win::dock::layout::Rect::from_xywh(logical.left + d(b[0]), logical.top + d(b[1] + if super::host::vertical(cx) { down } else { 0.0 }), d(b[2]), d(b[3])), edge);
         Some(super::tray_tip::Anchor { key: which.key(), text, rect, clear_top: glass.top.min(rect.top) })
     }
 
@@ -779,7 +784,7 @@ impl Render for RightIsland {
             .id("dock-clock")
             // (the gap after the separator that follows the buttons; without buttons there is no separator)
             .when(!vertical, |d| d.ml(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w(px(plan::clock_width(&self.lines) * k)))
-            .when(vertical, |d| d.mt(px(plan::RIGHT_SEP_GAP * k)).w_full())
+            .when(vertical, |d| d.mt(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w_full())
             .h(px(plan::CLOCK_H * k))
             .px(px(plan::CLOCK_PAD / 2.0 * k))
             .when(!vertical, |d| d.items_end()).when(vertical, |d| d.items_center())

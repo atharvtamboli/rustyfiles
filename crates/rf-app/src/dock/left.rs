@@ -184,14 +184,21 @@ impl LeftIsland {
         let k = super::host::size_on(self.mon, cx);
         let [ml, mt, ..] = super::host::insets_on(self.mon, Kind::Left, cx).margins;
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
-        let controls = if self.mon.is_home() {
+        let vertical = super::host::vertical(cx);
+        let point = if vertical { (point.1, point.0) } else { point };
+        let controls = if vertical {
+            let mut c = super::empty::left_controls_secondary(Search::Button);
+            let start = self.wanted_length(cx) - plan::SIDE_PAD - pins_extra(self.pins_n) + PIN_START_GAP;
+            c.extend((0..self.pins_n).map(|i| [start + i as f32 * (PIN + PIN_GAP), (rf_win::dock::layout::SIDE_HEIGHT - PIN) / 2.0, PIN, PIN]));
+            c
+        } else if self.mon.is_home() {
             let mut c = super::empty::left_controls();
             c.extend(self.pin_boxes());
             c
         } else {
             super::empty::left_controls_secondary(self.search)
         };
-        if super::empty::side_is_empty(self.width(), super::host::side_height_on(self.mon, cx), &controls, point) {
+        if super::empty::side_is_empty(self.wanted_length(cx), super::host::side_height_on(self.mon, cx), &controls, point) {
             let Some((x, _)) = rf_win::dock::panel::cursor() else { return };
             super::island_menu::open(
                 super::island_menu::MenuRequest {
