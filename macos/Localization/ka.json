@@ -903,5 +903,9 @@
 "Select none": "არჩევის მოხსნა",
 "Invert selection": "მონიშვნის ინვერსია",
 "Swipe to go back and forward": "გადაფურცლე უკან და წინ წასასვლელად",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "ორი თითი მარცხნივ ან მარჯვნივ თრექპედზე, როგორც Finder-ში. მიჰყვება სისტემის პარამეტრების თრექპედ › გადაფურცლება გვერდებს შორის."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "ორი თითი მარცხნივ ან მარჯვნივ თრექპედზე, როგორც Finder-ში. მიჰყვება სისტემის პარამეტრების თრექპედ › გადაფურცლება გვერდებს შორის.",
+"just now": "ახლახან",
+"{n} min ago": "{n} წთ წინ",
+"{n} h ago": "{n} სთ წინ",
+"{n} d ago": "{n} დღის წინ"
 }

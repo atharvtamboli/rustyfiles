@@ -143,7 +143,8 @@ fn list_drives_except(skip: u32) -> Vec<Drive> {
     if drives.iter().any(|d| d.kind == DriveKind::Network) {
         let mapped = mapped_drives();
         for d in drives.iter_mut().filter(|d| d.kind == DriveKind::Network) {
-            if let Some(name) = mapped.iter().find(|(l, _)| *l == d.letter).and_then(|(_, share)| share_label(share)) {
+            // (the name the user gave it in Explorer or here comes first: issue 729)
+            if let Some(name) = mapped.iter().find(|(l, _)| *l == d.letter).and_then(|(_, share)| mapped_label(share).or_else(|| share_label(share))) {
                 d.label = name;
             }
         }
@@ -157,6 +158,35 @@ pub fn share_label(share: &str) -> Option<String> {
     let (server, path) = rest.split_once('\\')?;
     let name = path.trim_end_matches('\\').rsplit('\\').next().filter(|n| !n.is_empty())?;
     (!server.is_empty()).then(|| format!(r"{name} (\\{server})"))
+}
+
+/// Where Explorer keeps the name a user gave a mapped share: `MountPoints2\##nas#media`, value `_LabelFromReg`. The share's own
+/// volume label belongs to the server and cannot be changed from here (SetVolumeLabel answers "not supported", issue 729); this
+/// name is the one Explorer's Rename of a network drive writes, per user.
+fn mount_point_key(share: &str) -> String {
+    format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\{}", share.replace('\\', "#"))
+}
+
+/// The name the user gave a mapped share (`\\nas\media`), when there is one.
+pub fn mapped_label(share: &str) -> Option<String> {
+    windows_registry::CURRENT_USER.open(mount_point_key(share)).ok()?.get_string("_LabelFromReg").ok().filter(|l| !l.trim().is_empty())
+}
+
+/// Names a mapped share as Explorer's Rename does; an empty name, or its default one, gives it back the default (`media (\\nas)`).
+pub fn set_mapped_label(share: &str, label: &str) -> std::io::Result<()> {
+    let key = windows_registry::CURRENT_USER.create(mount_point_key(share)).map_err(std::io::Error::other)?;
+    let label = label.trim();
+    if label.is_empty() || share_label(share).as_deref() == Some(label) {
+        let _ = key.remove_value("_LabelFromReg");
+    } else {
+        key.set_string("_LabelFromReg", label).map_err(std::io::Error::other)?;
+    }
+    Ok(())
+}
+
+/// The share a mapped drive letter is connected to (`Z` → `\\nas\media`).
+pub fn share_of(letter: char) -> Option<String> {
+    mapped_drives().into_iter().find(|(l, _)| l.eq_ignore_ascii_case(&letter)).map(|(_, s)| s)
 }
 
 /// How long the list waits for a network drive's name and size (`list_drives_except`).
@@ -373,6 +403,7 @@ mod network_tests {
         assert_eq!(super::share_label(r"\\srv\data\projects").as_deref(), Some(r"projects (\\srv)"));
         assert_eq!(super::share_label(r"C:\x"), None);
         assert_eq!(super::share_label(r"\\srv"), None);
+        assert_eq!(super::mount_point_key(r"\\nas\media"), r"Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\##nas#media");
     }
     use std::path::Path;
 

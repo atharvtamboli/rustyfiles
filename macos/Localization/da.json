@@ -903,5 +903,9 @@
 "Select none": "Fravælg alle",
 "Invert selection": "Invertér valg",
 "Swipe to go back and forward": "Stryg for at gå tilbage og frem",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "To fingre til venstre eller højre på trackpad'en, som i Finder. Følger Trackpad › Stryg mellem sider i Systemindstillinger."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "To fingre til venstre eller højre på trackpad'en, som i Finder. Følger Trackpad › Stryg mellem sider i Systemindstillinger.",
+"just now": "Lige nu",
+"{n} min ago": "{n} min siden",
+"{n} h ago": "{n} t siden",
+"{n} d ago": "{n} dage siden"
 }

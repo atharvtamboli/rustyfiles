@@ -10,6 +10,9 @@ final class SwipeScrollView: NSScrollView {
     /// Back (true) or forward (false), and whether there is somewhere to go.
     var onSwipe: ((Bool) -> Void)?
     var canSwipe: ((Bool) -> Bool)?
+    /// The folder's own menu, for a right click on the room left under the last row (the
+    /// content inset below the document), which the document view does not get.
+    var emptyMenu: (() -> NSMenu?)?
 
     /// The two-finger gesture under way: how far the fingers have moved, and where the list
     /// stood sideways when it began.
@@ -57,6 +60,10 @@ final class SwipeScrollView: NSScrollView {
             !canScrollSideways(towardsStart: back)
         else { return }
         onSwipe?(back)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        emptyMenu?() ?? super.menu(for: event)
     }
 
     /// The document can still move sideways towards its start (back) or its end (forward).

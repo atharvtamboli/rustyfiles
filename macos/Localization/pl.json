@@ -903,5 +903,10 @@
 "Select none": "Odznacz wszystko",
 "Invert selection": "Odwróć zaznaczenie",
 "Swipe to go back and forward": "Przesuń, aby wrócić lub przejść dalej",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dwa palce w lewo lub w prawo na gładziku, jak w Finderze. Zgodne z ustawieniem Gładzik › Przesuwanie między stronami w Ustawieniach systemowych."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dwa palce w lewo lub w prawo na gładziku, jak w Finderze. Zgodne z ustawieniem Gładzik › Przesuwanie między stronami w Ustawieniach systemowych.",
+"rustyfiles opens what other apps show (“Show in Finder”). The folders they open stay with Finder: macOS would not hand them over. The Dock, the desktop and Open / Save panels stay Finder’s.": "rustyfiles otwiera to, co pokazują inne aplikacje („Pokaż w Finderze”). Foldery, które otwierają, pozostają w Finderze: macOS nie pozwolił ich przejąć. Dok, pulpit oraz panele Otwórz / Zapisz pozostają w Finderze.",
+"just now": "Przed chwilą",
+"{n} min ago": "{n} min temu",
+"{n} h ago": "{n} godz. temu",
+"{n} d ago": "{n} dni temu"
 }

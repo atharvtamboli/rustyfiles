@@ -297,6 +297,20 @@ pub(crate) fn sw(id: &'static str, p: &Palette, on: bool, set: fn(&mut Settings,
 }
 
 /// A button showing the current value; clicking opens the choices in our menu.
+/// The five size steps of the list's rows or of the grid's tiles, by their height in pixels (names like "Medium" read as other
+/// things in some languages: "Orta" had become "Fair"); the default step is marked.
+fn size_steps(px: [f32; 5], default: u8) -> Vec<(u8, String)> {
+    (0..5u8)
+        .map(|i| {
+            let mut label = format!("{} px", px[i as usize] as u32);
+            if i == default {
+                label = format!("{label} ({})", t!("varsayılan"));
+            }
+            (i, label)
+        })
+        .collect()
+}
+
 pub(crate) fn dropdown<T: Copy + PartialEq + 'static>(id: &'static str, p: &Palette, current: T, options: Vec<(T, String)>, set: fn(&mut Settings, T)) -> AnyElement {
     let label = options.iter().find(|(v, _)| *v == current).map(|(_, l)| l.clone()).unwrap_or_default();
     select_box(id, p, label, move |_| {
@@ -556,6 +570,67 @@ fn sub(p: &Palette, title: &str, desc: Option<&str>, control: AnyElement) -> Any
         )
         .child(beside(control));
     found_mark(title, p, row).into_any_element()
+}
+
+/// [`sub`] with the picture of what it is about in front of its words (the toolbar's buttons, discussion 676: "show each command's
+/// actual toolbar icon to the left of its name").
+fn sub_icon(p: &Palette, icon: L, title: &str, desc: Option<&str>, control: AnyElement) -> AnyElement {
+    note_setting(title, desc);
+    let row = h_flex()
+        .min_h(px(48.))
+        .pl(px(30.))
+        .pr_4()
+        .py_2()
+        .gap_x_4()
+        .gap_y_2()
+        .items_center()
+        .flex_wrap()
+        .child(div().w(px(16.)).flex_shrink_0().child(Icon::new(icon).size(px(16.)).text_color(p.text_secondary)))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(WORDS_MIN))
+                .child(div().text_sm().child(title.to_string()))
+                .children(desc.map(|d| div().text_xs().text_color(p.text_secondary).child(d.to_string()))),
+        )
+        .child(beside(control));
+    found_mark(title, p, row).into_any_element()
+}
+
+/// The picture a toolbar button has on the bar, by its key (Settings › Toolbar buttons lists them with it).
+fn toolbar_icon_of(key: &str) -> L {
+    match key {
+        "new" => L::CirclePlus,
+        "newfolder" => L::FolderPlus,
+        "cut" => L::Scissors,
+        "copy" => L::Copy,
+        "paste" => L::ClipboardPaste,
+        "rename" => L::TextCursorInput,
+        "share" => L::Share2,
+        "delete" => L::Trash,
+        "props" => L::Wrench,
+        "edit" => L::FilePen,
+        "terminal" => L::SquareTerminal,
+        "terminaladmin" => L::ShieldCheck,
+        "hidden" => L::Eye,
+        "extensions" => L::FileType,
+        "dual" => L::Columns2,
+        "shelf" => L::Inbox,
+        "refresh" => L::RotateCw,
+        "undo" => L::Undo2,
+        "redo" => L::Redo2,
+        "selectall" => L::SquareCheck,
+        "selectnone" => L::Square,
+        "invertsel" => L::ArrowLeftRight,
+        "compress" => L::Archive,
+        "extract" => L::FolderOutput,
+        "more" => L::Ellipsis,
+        "filter" => L::ListFilter,
+        "sort" => L::ArrowUpDown,
+        "view" => L::LayoutGrid,
+        "preview" => L::PanelRight,
+        _ => L::Settings,
+    }
 }
 
 pub(crate) fn section(p: &Palette, title: &str) -> AnyElement {
@@ -1075,6 +1150,13 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     v.push(card(p, L::Columns2, t!("Yeni sekmeleri çift bölmeyle aç"), None, sw("dual-new", p, s.dual_pane_new_tabs, |s, v| s.dual_pane_new_tabs = v)));
     v.push(card(
         p,
+        L::FolderOpen,
+        t!("Çift bölmede her bölmenin yolu"),
+        Some(t!("Her bölmenin üstünde kendi klasörünün yolu durur; adres çubuğu yalnızca etkin bölmeninkini gösterir")),
+        sw("dual-paths", p, s.dual_pane_paths, |s, v| s.dual_pane_paths = v),
+    ));
+    v.push(card(
+        p,
         L::SquareSplitHorizontal,
         t!("Çift bölme yönü"),
         None,
@@ -1154,6 +1236,13 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         t!("Her zaman klasik Windows menüsü"),
         Some(t!("Sağ tık, rustyfiles'ın menüsü yerine Windows'un klasik menüsünü açar (Shift+sağ tıkın açtığı)")),
         sw("always-classic", p, s.menu.always_classic, |s, v| s.menu.always_classic = v),
+    ));
+    v.push(card(
+        p,
+        L::Clock,
+        t!("Son kullanılanlarda rustyfiles menüsü"),
+        Some(t!("Giriş sayfasındaki son kullanılan öğelere sağ tıklayınca Windows'un menüsü yerine rustyfiles'ın menüsü açılır")),
+        sw("home-recent-menu", p, s.menu.home_recent_own_menu, |s, v| s.menu.home_recent_own_menu = v),
     ));
 
     v.push(section(p, t!("Kaydırma")));
@@ -1397,6 +1486,15 @@ fn backdrop_card(p: &Palette, s: &Settings) -> AnyElement {
             Some(control),
         ))
         .children(notes.into_iter().map(|n| div().pl(px(56.)).pr_4().pb_3().text_xs().text_color(p.text_secondary).child(n)))
+        // with Solid: ClearType text (opaque windows; Mica under it otherwise, so that a switch back is instant)
+        .when(s.backdrop_in_use() == BackdropPref::Solid, |d| {
+            d.child(sub(
+                p,
+                t!("ClearType yazı"),
+                Some(t!("Pencereler ve düz menüler opak olur, yazılar Windows'un ClearType yumuşatmasıyla çizilir. Yeniden açılan pencerelerde geçerli olur.")),
+                sw("solid-cleartype", p, s.solid_cleartype, |s, v| s.solid_cleartype = v),
+            ))
+        })
         .into_any_element()
 }
 
@@ -2113,6 +2211,11 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     let on = shown("tags");
                     move |_, cx| settings::update(cx, |s| show_section(s, "tags", !on))
                 })),
+                // (discussion 720)
+                sub(&pp, t!("Geri Dönüşüm Kutusu"), None, switch("sb-recycle-shown", &pp, shown("recycle"), {
+                    let on = shown("recycle");
+                    move |_, cx| settings::update(cx, |s| show_section(s, "recycle", !on))
+                })),
                 // the folder tree (crate::sidebar_tree)
                 sub(&pp, t!("Klasör ağacı"), Some(t!("Kenar çubuğunun altına, sürücüleri ve kullanıcı klasörünü açılıp kapanan bir ağaç olarak gösteren Klasörler bölümü ekler")), switch("sb-tree", &pp, tree_on, move |_, cx| {
                     settings::update(cx, |s| s.sidebar_tree = !tree_on)
@@ -2275,7 +2378,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 }
                 let Some((key, id, label, optional)) = button_of(name) else { continue };
                 let controls = h_flex().gap_2().items_center().child(look_box(key)).child(arrows(i)).child(shown_switch(key, id, optional));
-                rows.push(sub(&pp, crate::i18n::t(label), None, controls.into_any_element()));
+                rows.push(sub_icon(&pp, toolbar_icon_of(key), crate::i18n::t(label), None, controls.into_any_element()));
             }
             // the right group: shown or not, the look of Sort and View, and its order (issue 405)
             let right = crate::toolbar_layout::right_order(&s.toolbar_right_order, explorer);
@@ -2288,7 +2391,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     .child(icon_button(("tb-r-up", i), &pp, L::ChevronUp, t!("Yukarı taşı"), move |_, cx| set_right(crate::toolbar_layout::moved(&up, i, true), cx)))
                     .child(icon_button(("tb-r-down", i), &pp, L::ChevronDown, t!("Aşağı taşı"), move |_, cx| set_right(crate::toolbar_layout::moved(&down, i, false), cx)));
                 let controls = h_flex().gap_2().items_center().when(matches!(key, "sort" | "view"), |d| d.child(look_box(key))).child(arrows).child(shown_switch(key, id, optional));
-                rows.push(sub(&pp, crate::i18n::t(label), None, controls.into_any_element()));
+                rows.push(sub_icon(&pp, toolbar_icon_of(key), crate::i18n::t(label), None, controls.into_any_element()));
             }
             // (Settings, when it is not in either group, stands in the address row: its switch is under "Address bar buttons")
             // the More menu's Exit (issue 443)
@@ -2467,6 +2570,21 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 |s, v| s.default_view = v,
             ),
         ),
+        // (Discussion 730: Downloads small in one pane, a new archive opened big in the other)
+        card(
+            p,
+            L::Rows3,
+            t!("Varsayılan satır boyutu"),
+            Some(t!("Kendi düzeni olmayan klasörler Ayrıntılar ve Liste'de bu boyutta açılır")),
+            dropdown("default-row-size", p, s.default_row_size, size_steps(crate::folder_view::ROW_SIZES, 1), |s, v| s.default_row_size = v),
+        ),
+        card(
+            p,
+            L::LayoutGrid,
+            t!("Varsayılan simge boyutu"),
+            Some(t!("Kendi düzeni olmayan klasörler ızgarada bu boyutta açılır")),
+            dropdown("default-grid-size", p, s.default_grid_size, size_steps(crate::folder_view::GRID_SIZES.map(|g| g.0), 2), |s, v| s.default_grid_size = v),
+        ),
         section(p, t!("Sıralama ve gruplama")),
         card(
             p,
@@ -2585,6 +2703,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ));
     v.push(card(p, L::FileType, t!("Dosya uzantılarını göster"), None, sw("ext", p, s.show_extensions, |s, v| s.show_extensions = v)));
     v.push(card(p, L::Image, t!("Küçük resimleri göster"), None, sw("thumbs", p, s.show_thumbnails, |s, v| s.show_thumbnails = v)));
+    v.push(card(
+        p,
+        L::Image,
+        t!("Yüklenirken Windows simgeleri"),
+        Some(t!("Bir öğenin kendi resmi gelene kadar ve önizleme bölmesinde, rustyfiles'ın simgeleri yerine Windows'un o türün simgesi gösterilir (klasörün, dosya türünün, kişiselleştirilmiş simgenin)")),
+        sw("win-icons", p, s.windows_placeholder_icons, |s, v| s.windows_placeholder_icons = v),
+    ));
     v.push(card(
         p,
         L::BadgeCheck,
@@ -3200,6 +3325,13 @@ fn dev(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         ),
         terminal_card(p, s),
         text_editor_card(p, s, &editors),
+        card(
+            p,
+            L::GitCompare,
+            t!("Git durumunu göster"),
+            Some(t!("Depoların içinde dosyaların Git durumu, adın yanındaki işaret ve commit sütunları; kapalıyken liste için Git hiç çalıştırılmaz")),
+            sw("git-integration", p, s.git_integration, |s, v| s.git_integration = v),
+        ),
         git_card(p, s, cx),
     ]
 }
@@ -3770,6 +3902,45 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("catch-explorer", p, s.catch_explorer_windows, |s, v| s.catch_explorer_windows = v),
         ),
     ];
+    // rustyfiles as the Windows shell from the next sign-in (experimental): the per-user Winlogon Shell value names the guard, which
+    // gives Explorer back on its own when the shell cannot run (rf_win::shell_switch). Only an installed copy has the guard.
+    if let Some(guard) = std::env::current_exe().ok().and_then(|e| rf_win::shell_switch::guard_next_to(&e)) {
+        let on = rf_win::shell_switch::is_on(&guard);
+        out.push(card(
+            p,
+            L::Monitor,
+            t!("Windows kabuğu olarak rustyfiles (deneysel)"),
+            Some(t!("Bir sonraki oturum açışından itibaren Explorer yerine rustyfiles'ın masaüstü, dock'u ve Başlat'ı açılır. Kapatıp oturumu yeniden açınca Explorer geri gelir. Bir sorun olursa ya da oturum açarken Shift basılı tutulursa Explorer kendiliğinden açılır.")),
+            switch("shell-switch", p, on, move |window, cx| {
+                let guard = guard.clone();
+                if on {
+                    if let Err(e) = rf_win::shell_switch::set(&guard, false) {
+                        log::warn!("shell switch off: {e}");
+                    }
+                    window.refresh();
+                    return;
+                }
+                // turning it on is asked once more: it changes what Windows starts at the next sign-in
+                let rx = crate::prompt::pick_rich(
+                    t!("rustyfiles Windows kabuğu olsun mu?"),
+                    t!("Bir sonraki oturum açışında Explorer başlamaz; masaüstü, görev çubuğu ve Başlat rustyfiles'tan gelir. Deneysel: bazı Windows parçaları (bildirimler, bazı uygulamaların açılışı) eksik kalabilir. Geri dönmek için bu anahtarı kapatıp oturumu yeniden açın; oturum açarken Shift basılı tutmak da o seferlik Explorer'ı açar.").to_string(),
+                    None,
+                    vec![(t!("Evet, aç").into(), crate::prompt::Kind::Primary), (t!("İptal").into(), crate::prompt::Kind::Normal)],
+                    window,
+                    cx,
+                );
+                cx.spawn(async move |cx| {
+                    if rx.await == Ok(0) {
+                        if let Err(e) = rf_win::shell_switch::set(&guard, true) {
+                            log::warn!("shell switch on: {e}");
+                        }
+                        cx.update(|cx| cx.refresh_windows());
+                    }
+                })
+                .detach();
+            }),
+        ));
+    }
     // another program is the folder handler for this user (Discord, 2026-11-29: File Pilot's leftover entry, its program gone, made
     // every folder answer "Application not found", and it also wins over the switch above): said, with a way to take its place
     if let Some(other) = rf_win::default_fm::other_folder_handler(rf_win::default_fm::CLASSES) {

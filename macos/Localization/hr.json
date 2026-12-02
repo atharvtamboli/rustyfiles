@@ -903,5 +903,9 @@
 "Select none": "Poništi odabir",
 "Invert selection": "Preokreni odabir",
 "Swipe to go back and forward": "Prijeđi prstom za natrag i naprijed",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dva prsta lijevo ili desno na trackpadu, kao u Finderu. Slijedi Trackpad › Prevlačenje između stranica u Postavkama sustava."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dva prsta lijevo ili desno na trackpadu, kao u Finderu. Slijedi Trackpad › Prevlačenje između stranica u Postavkama sustava.",
+"just now": "Upravo sada",
+"{n} min ago": "prije {n} min",
+"{n} h ago": "prije {n} h",
+"{n} d ago": "prije {n} dana"
 }

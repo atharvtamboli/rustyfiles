@@ -8882,12 +8882,6 @@
   "en": "The dock is off: this setting only works while the dock runs. Use the dock switch at the top of the page to turn it on."
  },
  {
-  "id": "e6e2580b",
-  "key": "Henüz hiç çalıştırılmadı: bu özelliğin gerçek yolu bir bilgisayarda denenmedi, yalnızca sahte girdilerle sınandı.",
-  "tr": "Henüz hiç çalıştırılmadı: bu özelliğin gerçek yolu bir bilgisayarda denenmedi, yalnızca sahte girdilerle sınandı.",
-  "en": "Never run yet: the real path of this feature has not been tried on a computer, only tested with fake input."
- },
- {
   "id": "e60473bb",
   "key": "Dock, ekranın altındaki üç yüzen adadır: Başlat ve arama, uygulamalar, sistem simgeleri ve saat. Deneyseldir ve varsayılan olarak kapalıdır.",
   "tr": "Dock, ekranın altındaki üç yüzen adadır: Başlat ve arama, uygulamalar, sistem simgeleri ve saat. Deneyseldir ve varsayılan olarak kapalıdır.",
@@ -12277,18 +12271,6 @@
   "en": "QuickLook is not installed: get it from the Microsoft Store or GitHub (QL-Win/QuickLook)."
  },
  {
-  "id": "d0639fc8",
-  "key": "Yazınca bu klasörü süz",
-  "tr": "Yazınca bu klasörü süz",
-  "en": "Typing filters this folder"
- },
- {
-  "id": "00dcd10d",
-  "key": "Kapalıyken yazmak, adı o harflerle başlayan öğeyi seçer.",
-  "tr": "Kapalıyken yazmak, adı o harflerle başlayan öğeyi seçer.",
-  "en": "When off, typing selects the item whose name starts with those letters."
- },
- {
   "id": "d335eead",
   "key": "en:Program not found.",
   "tr": "Program bulunamadı.",
@@ -14163,5 +14145,487 @@
   "key": "bu metin seçilen Git programına güvenle verilemez",
   "tr": "bu metin seçilen Git programına güvenle verilemez",
   "en": "this text can't be passed safely to the chosen Git program"
+ },
+ {
+  "id": "4986a377",
+  "key": "Dönüşümlü satır renkleri",
+  "tr": "Dönüşümlü satır renkleri",
+  "en": "Alternating row colors"
+ },
+ {
+  "id": "c8425bb7",
+  "key": "Ayrıntılar, Liste ve Sütunlar görünümlerinde satırların biri açık biri koyu olur, yan yana satırlar daha kolay ayırt edilir.",
+  "tr": "Ayrıntılar, Liste ve Sütunlar görünümlerinde satırların biri açık biri koyu olur, yan yana satırlar daha kolay ayırt edilir.",
+  "en": "In Details, List and Columns, every other row is lightly shaded, so that rows next to each other are easier to tell apart."
+ },
+ {
+  "id": "246e7853",
+  "key": "Kaydırma çubuğu hep görünsün",
+  "tr": "Kaydırma çubuğu hep görünsün",
+  "en": "Always show the scrollbar"
+ },
+ {
+  "id": "40b68d77",
+  "key": "Kapalıyken yalnızca kaydırırken görünür (Windows'ta kaydırma çubuklarını her zaman göster açıksa yine hep görünür).",
+  "tr": "Kapalıyken yalnızca kaydırırken görünür (Windows'ta kaydırma çubuklarını her zaman göster açıksa yine hep görünür).",
+  "en": "When off, it shows only while scrolling (or always, when Windows is set to always show scrollbars)."
+ },
+ {
+  "id": "2e754af5",
+  "key": "Klasörde yazmaya başlamak",
+  "tr": "Klasörde yazmaya başlamak",
+  "en": "Typing in a folder"
+ },
+ {
+  "id": "f905d89d",
+  "key": "Adı o harflerle başlayan öğeyi seçer",
+  "tr": "Adı o harflerle başlayan öğeyi seçer",
+  "en": "Selects the item whose name begins with it"
+ },
+ {
+  "id": "c3d9566e",
+  "key": "Bu klasörü süzer",
+  "tr": "Bu klasörü süzer",
+  "en": "Filters this folder"
+ },
+ {
+  "id": "b6bbfb20",
+  "key": "Arama kutusuna yazar",
+  "tr": "Arama kutusuna yazar",
+  "en": "Types into the search box"
+ },
+ {
+  "id": "ac6c7d5d",
+  "key": "Arama kutusunda yazılanlar bu klasörü süzer, Enter alt klasörlerde de arar.",
+  "tr": "Arama kutusunda yazılanlar bu klasörü süzer, Enter alt klasörlerde de arar.",
+  "en": "In the search box the letters filter this folder, and Enter searches its subfolders too."
+ },
+ {
+  "id": "22f6af37",
+  "key": "Kullanımda",
+  "tr": "Kullanımda",
+  "en": "In use",
+  "note": "title of a dialog: the file is being used (locked) by another program"
+ },
+ {
+  "id": "b22e9a6e",
+  "key": "Başka bir programda açık olduğu için yeniden adlandırılamıyor.",
+  "tr": "Başka bir programda açık olduğu için yeniden adlandırılamıyor.",
+  "en": "It can't be renamed because it is open in another program."
+ },
+ {
+  "id": "e6dd9ced",
+  "key": "Başka bir programda açık olduğu için silinemiyor.",
+  "tr": "Başka bir programda açık olduğu için silinemiyor.",
+  "en": "It can't be deleted because it is open in another program."
+ },
+ {
+  "id": "b7e9e814",
+  "key": "Başka bir programda açık olduğu için taşınamıyor.",
+  "tr": "Başka bir programda açık olduğu için taşınamıyor.",
+  "en": "It can't be moved because it is open in another program."
+ },
+ {
+  "id": "cfbbb2e7",
+  "key": "Onu kullanan programı ya da pencereyi kapatıp yeniden deneyin.",
+  "tr": "Onu kullanan programı ya da pencereyi kapatıp yeniden deneyin.",
+  "en": "Close the program or window that uses it, then try again."
+ },
+ {
+  "id": "741aab0c",
+  "key": "Programları kapat",
+  "tr": "Programları kapat",
+  "en": "Close the programs"
+ },
+ {
+  "id": "4148470a",
+  "key": "Zorla kapat",
+  "tr": "Zorla kapat",
+  "en": "Force close"
+ },
+ {
+  "id": "127858b6",
+  "key": "Aç / Kaydet penceresinde kenar çubuğu açık",
+  "tr": "Aç / Kaydet penceresinde kenar çubuğu açık",
+  "en": "Sidebar open in the Open / Save window"
+ },
+ {
+  "id": "ac244368",
+  "key": "Yeniden denetle",
+  "tr": "Yeniden denetle",
+  "en": "Check again"
+ },
+ {
+  "id": "017b480c",
+  "key": "Evet, aç",
+  "tr": "Evet, aç",
+  "en": "Yes, turn it on"
+ },
+ {
+  "id": "f26f2b09",
+  "key": "Windows kabuğu olarak rustyfiles (deneysel)",
+  "tr": "Windows kabuğu olarak rustyfiles (deneysel)",
+  "en": "rustyfiles as the Windows shell (experimental)"
+ },
+ {
+  "id": "94c0b6c3",
+  "key": "Bir sonraki oturum açışından itibaren Explorer yerine rustyfiles'ın masaüstü, dock'u ve Başlat'ı açılır. Kapatıp oturumu yeniden açınca Explorer geri gelir. Bir sorun olursa ya da oturum açarken Shift basılı tutulursa Explorer kendiliğinden açılır.",
+  "tr": "Bir sonraki oturum açışından itibaren Explorer yerine rustyfiles'ın masaüstü, dock'u ve Başlat'ı açılır. Kapatıp oturumu yeniden açınca Explorer geri gelir. Bir sorun olursa ya da oturum açarken Shift basılı tutulursa Explorer kendiliğinden açılır.",
+  "en": "From the next sign-in, rustyfiles' desktop, dock and Start open instead of Explorer. Turn it off and sign in again to get Explorer back. If something goes wrong, or Shift is held while signing in, Explorer opens by itself."
+ },
+ {
+  "id": "28e997cf",
+  "key": "rustyfiles Windows kabuğu olsun mu?",
+  "tr": "rustyfiles Windows kabuğu olsun mu?",
+  "en": "Make rustyfiles the Windows shell?"
+ },
+ {
+  "id": "59c01024",
+  "key": "Bir sonraki oturum açışında Explorer başlamaz; masaüstü, görev çubuğu ve Başlat rustyfiles'tan gelir. Deneysel: bazı Windows parçaları (bildirimler, bazı uygulamaların açılışı) eksik kalabilir. Geri dönmek için bu anahtarı kapatıp oturumu yeniden açın; oturum açarken Shift basılı tutmak da o seferlik Explorer'ı açar.",
+  "tr": "Bir sonraki oturum açışında Explorer başlamaz; masaüstü, görev çubuğu ve Başlat rustyfiles'tan gelir. Deneysel: bazı Windows parçaları (bildirimler, bazı uygulamaların açılışı) eksik kalabilir. Geri dönmek için bu anahtarı kapatıp oturumu yeniden açın; oturum açarken Shift basılı tutmak da o seferlik Explorer'ı açar.",
+  "en": "At the next sign-in Explorer does not start; the desktop, taskbar and Start come from rustyfiles. Experimental: some parts of Windows (notifications, starting some apps) may be missing. To go back, turn this switch off and sign in again; holding Shift while signing in also opens Explorer that once."
+ },
+ {
+  "id": "a821856f",
+  "key": "rustyfiles'ın Aç / Kaydet pencereleri",
+  "tr": "rustyfiles'ın Aç / Kaydet pencereleri",
+  "en": "rustyfiles' Open / Save windows"
+ },
+ {
+  "id": "4463d036",
+  "key": "Bu dosya rustyfiles'ın çalıştıracağı programları da değiştiriyor. Yalnızca dosyaya güveniyorsan al:",
+  "tr": "Bu dosya rustyfiles'ın çalıştıracağı programları da değiştiriyor. Yalnızca dosyaya güveniyorsan al:",
+  "en": "This file also changes programs rustyfiles starts. Take them only if you trust the file:"
+ },
+ {
+  "id": "37def16a",
+  "key": "Bunları da al",
+  "tr": "Bunları da al",
+  "en": "Take these too",
+  "note": "button: also import these program settings"
+ },
+ {
+  "id": "e3206357",
+  "key": "Benimkiler kalsın",
+  "tr": "Benimkiler kalsın",
+  "en": "Keep mine",
+  "note": "button: keep my own settings for these programs instead of the imported ones"
+ },
+ {
+  "id": "0e6e8888",
+  "key": "Git programı",
+  "tr": "Git programı",
+  "en": "Git program"
+ },
+ {
+  "id": "5d7cc22a",
+  "key": "Kod düzenleyici",
+  "tr": "Kod düzenleyici",
+  "en": "Code editor"
+ },
+ {
+  "id": "9a4c914b",
+  "key": "Metin düzenleyici",
+  "tr": "Metin düzenleyici",
+  "en": "Text editor"
+ },
+ {
+  "id": "d4bfa755",
+  "key": "Dosya türlerinin açıldığı programlar",
+  "tr": "Dosya türlerinin açıldığı programlar",
+  "en": "Programs file types open with"
+ },
+ {
+  "id": "954384ba",
+  "key": "Özel komutlar",
+  "tr": "Özel komutlar",
+  "en": "Custom commands"
+ },
+ {
+  "id": "106e3f32",
+  "key": "Biten işlemleri temizle",
+  "tr": "Biten işlemleri temizle",
+  "en": "Clear finished operations"
+ },
+ {
+  "id": "8aa98812",
+  "key": "Durum Merkezi'ndeki biten işlemler bu kadar süre sonra kendiliğinden kalkar",
+  "tr": "Durum Merkezi'ndeki biten işlemler bu kadar süre sonra kendiliğinden kalkar",
+  "en": "Finished operations leave the Status Center by themselves after this long"
+ },
+ {
+  "id": "9b4987aa",
+  "key": "Hiçbir zaman",
+  "tr": "Hiçbir zaman",
+  "en": "Never",
+  "note": "a choice in a list of when finished operations are cleared: never cleared"
+ },
+ {
+  "id": "fbcbc2f8",
+  "key": "1 saat sonra",
+  "tr": "1 saat sonra",
+  "en": "After 1 hour"
+ },
+ {
+  "id": "e71288c1",
+  "key": "1 gün sonra",
+  "tr": "1 gün sonra",
+  "en": "After 1 day"
+ },
+ {
+  "id": "c4f93a4d",
+  "key": "1 hafta sonra",
+  "tr": "1 hafta sonra",
+  "en": "After 1 week"
+ },
+ {
+  "id": "aeba40c4",
+  "key": "Disk",
+  "tr": "Disk",
+  "en": "Disk",
+  "note": "name of a picture (icon) a folder can show in the sidebar: a disk drive"
+ },
+ {
+  "id": "3c5a0bc8",
+  "key": "Sunucu",
+  "tr": "Sunucu",
+  "en": "Server",
+  "note": "name of a picture (icon): a server computer"
+ },
+ {
+  "id": "cee95025",
+  "key": "Bulut",
+  "tr": "Bulut",
+  "en": "Cloud",
+  "note": "name of a picture (icon): a cloud"
+ },
+ {
+  "id": "996bda81",
+  "key": "USB",
+  "tr": "USB",
+  "en": "USB",
+  "note": "name of a picture (icon): a USB stick"
+ },
+ {
+  "id": "e6015881",
+  "key": "Kod",
+  "tr": "Kod",
+  "en": "Code",
+  "note": "name of a picture (icon): program code"
+ },
+ {
+  "id": "48cc5342",
+  "key": "Ev",
+  "tr": "Ev",
+  "en": "Home",
+  "note": "name of a picture (icon): a house"
+ },
+ {
+  "id": "427b577a",
+  "key": "Yıldız",
+  "tr": "Yıldız",
+  "en": "Star",
+  "note": "name of a picture (icon): a star shape"
+ },
+ {
+  "id": "bbfed558",
+  "key": "Betikler açık klasörleri okuyabilsin",
+  "tr": "Betikler açık klasörleri okuyabilsin",
+  "en": "Let scripts read the open folders"
+ },
+ {
+  "id": "1d914c84",
+  "key": "\"rustyfiles --state\" açık pencereleri, sekmelerin klasörlerini ve seçimi JSON olarak yazar. Yalnızca bu Windows kullanıcısının programları okuyabilir; hiçbir şey değiştirilemez.",
+  "tr": "\"rustyfiles --state\" açık pencereleri, sekmelerin klasörlerini ve seçimi JSON olarak yazar. Yalnızca bu Windows kullanıcısının programları okuyabilir; hiçbir şey değiştirilemez.",
+  "en": "\"rustyfiles --state\" prints the open windows, their tabs' folders and the selection as JSON. Only programs of this Windows user can read it, and nothing can be changed through it."
+ },
+ {
+  "id": "f35516ac",
+  "key": "Sağ taraf",
+  "tr": "Sağ taraf",
+  "en": "Right side",
+  "note": "a row in the toolbar settings list: where the right-hand group of buttons starts"
+ },
+ {
+  "id": "6d732a25",
+  "key": "Altındaki düğmeler araç çubuğunun sağında durur",
+  "tr": "Altındaki düğmeler araç çubuğunun sağında durur",
+  "en": "The buttons below it stand at the right of the toolbar"
+ },
+ {
+  "id": "ad40cdd0",
+  "key": "Windows'un Aç / Kaydet penceresini alacak program",
+  "tr": "Windows'un Aç / Kaydet penceresini alacak program",
+  "en": "Program that gets Windows' own Open / Save window"
+ },
+ {
+  "id": "5a1e48c1",
+  "key": "Kapalıyken kenar çubuğu bir simge şerididir, üstüne gelince açılır. Pencerede kenarını sürükleyerek de değişir.",
+  "tr": "Kapalıyken kenar çubuğu bir simge şerididir, üstüne gelince açılır. Pencerede kenarını sürükleyerek de değişir.",
+  "en": "Off, the sidebar is a strip of icons that opens while the pointer is over it. Dragging its edge in a dialog changes this too."
+ },
+ {
+  "id": "5a520a49",
+  "key": "Ctrl+1–9 ile sekmeler arasında geç",
+  "tr": "Ctrl+1–9 ile sekmeler arasında geç",
+  "en": "Switch tabs with Ctrl+1–9"
+ },
+ {
+  "id": "67c42259",
+  "key": "Ctrl+1–8 ilgili sekmeye geçer; Ctrl+9 son ya da 9. sekmeye geçer.",
+  "tr": "Ctrl+1–8 ilgili sekmeye geçer; Ctrl+9 son ya da 9. sekmeye geçer.",
+  "en": "Ctrl+1–8 jumps to that tab; Ctrl+9 jumps to the last or 9th tab."
+ },
+ {
+  "id": "6c618e39",
+  "key": "Ctrl+9 son sekmeye geçsin",
+  "tr": "Ctrl+9 son sekmeye geçsin",
+  "en": "Ctrl+9 switches to the last tab"
+ },
+ {
+  "id": "b1ad206c",
+  "key": "Kapalıyken Ctrl+9, 9. sekmeye geçer.",
+  "tr": "Kapalıyken Ctrl+9, 9. sekmeye geçer.",
+  "en": "When off, Ctrl+9 switches to the 9th tab."
+ },
+ {
+  "id": "5d3e18c7",
+  "key": "Son kullanılanlarda rustyfiles menüsü",
+  "tr": "Son kullanılanlarda rustyfiles menüsü",
+  "en": "rustyfiles' menu on Recent items"
+ },
+ {
+  "id": "f501009b",
+  "key": "Giriş sayfasındaki son kullanılan öğelere sağ tıklayınca Windows'un menüsü yerine rustyfiles'ın menüsü açılır",
+  "tr": "Giriş sayfasındaki son kullanılan öğelere sağ tıklayınca Windows'un menüsü yerine rustyfiles'ın menüsü açılır",
+  "en": "A right click on Home's recent items opens rustyfiles' menu instead of Windows' own"
+ },
+ {
+  "id": "975e41e0",
+  "key": "Saatte saniyeleri göster",
+  "tr": "Saatte saniyeleri göster",
+  "en": "Show seconds in the clock"
+ },
+ {
+  "id": "cabc5f93",
+  "key": "Dock'un saati saniyeleri de gösterir; saat o zaman dakikada bir değil, saniyede bir yeniden çizilir.",
+  "tr": "Dock'un saati saniyeleri de gösterir; saat o zaman dakikada bir değil, saniyede bir yeniden çizilir.",
+  "en": "The Dock's clock shows the seconds too; it is then drawn again every second instead of once a minute."
+ },
+ {
+  "id": "bc36c19a",
+  "key": "Yüklenirken Windows simgeleri",
+  "tr": "Yüklenirken Windows simgeleri",
+  "en": "Windows' icons while pictures load"
+ },
+ {
+  "id": "4deb6dc5",
+  "key": "Bir öğenin kendi resmi gelene kadar ve önizleme bölmesinde, rustyfiles'ın simgeleri yerine Windows'un o türün simgesi gösterilir (klasörün, dosya türünün, kişiselleştirilmiş simgenin)",
+  "tr": "Bir öğenin kendi resmi gelene kadar ve önizleme bölmesinde, rustyfiles'ın simgeleri yerine Windows'un o türün simgesi gösterilir (klasörün, dosya türünün, kişiselleştirilmiş simgenin)",
+  "en": "Until an item's own picture comes, and in the preview pane, Windows' icon for its type (the folder's, the file type's, a custom one) instead of rustyfiles' own"
+ },
+ {
+  "id": "daad8c01",
+  "key": "ClearType yazı",
+  "tr": "ClearType yazı",
+  "en": "ClearType text",
+  "note": "Windows' ClearType font smoothing (a proper name, keep 'ClearType')"
+ },
+ {
+  "id": "69ae25fc",
+  "key": "Pencereler ve düz menüler opak olur, yazılar Windows'un ClearType yumuşatmasıyla çizilir. Yeniden açılan pencerelerde geçerli olur.",
+  "tr": "Pencereler ve düz menüler opak olur, yazılar Windows'un ClearType yumuşatmasıyla çizilir. Yeniden açılan pencerelerde geçerli olur.",
+  "en": "Windows and solid menus become opaque, and their text is drawn with Windows' ClearType smoothing. Applies to windows opened after the change."
+ },
+ {
+  "id": "37f09a19",
+  "key": "İndirme klasörü",
+  "tr": "İndirme klasörü",
+  "en": "Download folder",
+  "note": "the folder where the download manager saves files"
+ },
+ {
+  "id": "37209f9b",
+  "key": "İndirmelerin klasörünü seçin",
+  "tr": "İndirmelerin klasörünü seçin",
+  "en": "Choose the folder for downloads"
+ },
+ {
+  "id": "fa25a3c3",
+  "key": "oran",
+  "tr": "oran",
+  "en": "share ratio",
+  "note": "BitTorrent upload/download ratio of a torrent, shown as 'share ratio 0.85'"
+ },
+ {
+  "id": "0efe1fd8",
+  "key": "gönderildi",
+  "tr": "gönderildi",
+  "en": "uploaded",
+  "note": "amount of data a torrent has uploaded to peers, after a size: '120 MB uploaded'"
+ },
+ {
+  "id": "dbdc5cd2",
+  "key": "Çift bölmede her bölmenin yolu",
+  "tr": "Çift bölmede her bölmenin yolu",
+  "en": "Each pane's path in dual pane"
+ },
+ {
+  "id": "ff1d62fa",
+  "key": "Her bölmenin üstünde kendi klasörünün yolu durur; adres çubuğu yalnızca etkin bölmeninkini gösterir",
+  "tr": "Her bölmenin üstünde kendi klasörünün yolu durur; adres çubuğu yalnızca etkin bölmeninkini gösterir",
+  "en": "Each pane shows its own folder's path above it; the address bar shows only the active pane's"
+ },
+ {
+  "id": "f256be58",
+  "key": "Bu sürücü BitLocker ile kilitli. Kilidini açmak için Windows'un parola penceresi açıldı.",
+  "tr": "Bu sürücü BitLocker ile kilitli. Kilidini açmak için Windows'un parola penceresi açıldı.",
+  "en": "This drive is locked by BitLocker. Windows' password window opened to unlock it."
+ },
+ {
+  "id": "ddbfdd0c",
+  "key": "Git durumunu göster",
+  "tr": "Git durumunu göster",
+  "en": "Show Git status",
+  "note": "a settings switch: show the Git version-control status of files"
+ },
+ {
+  "id": "8fcaf5a8",
+  "key": "Depoların içinde dosyaların Git durumu, adın yanındaki işaret ve commit sütunları; kapalıyken liste için Git hiç çalıştırılmaz",
+  "tr": "Depoların içinde dosyaların Git durumu, adın yanındaki işaret ve commit sütunları; kapalıyken liste için Git hiç çalıştırılmaz",
+  "en": "Files' Git status inside repositories, the mark after a name and the commit columns; when off, Git is never run for the list"
+ },
+ {
+  "id": "52574a2e",
+  "key": "Varsayılan satır boyutu",
+  "tr": "Varsayılan satır boyutu",
+  "en": "Default row size",
+  "note": "settings: the height of list rows a folder opens with"
+ },
+ {
+  "id": "458f2ed2",
+  "key": "Kendi düzeni olmayan klasörler Ayrıntılar ve Liste'de bu boyutta açılır",
+  "tr": "Kendi düzeni olmayan klasörler Ayrıntılar ve Liste'de bu boyutta açılır",
+  "en": "Folders without a layout of their own open at this size in Details and List"
+ },
+ {
+  "id": "1edf1574",
+  "key": "Varsayılan simge boyutu",
+  "tr": "Varsayılan simge boyutu",
+  "en": "Default icon size",
+  "note": "settings: the size of grid tiles/icons a folder opens with"
+ },
+ {
+  "id": "6e082a3c",
+  "key": "Kendi düzeni olmayan klasörler ızgarada bu boyutta açılır",
+  "tr": "Kendi düzeni olmayan klasörler ızgarada bu boyutta açılır",
+  "en": "Folders without a layout of their own open at this size in the grid"
+ },
+ {
+  "id": "174f3f83",
+  "key": "Seed ediliyor",
+  "tr": "Seed ediliyor",
+  "en": "Seeding",
+  "note": "a finished torrent that keeps uploading to other peers (BitTorrent 'seeding'); a status word in the downloads list"
  }
 ]

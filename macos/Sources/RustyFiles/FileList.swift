@@ -613,6 +613,15 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
     override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { list?.beginQuickLook(panel) }
     override func endPreviewPanelControl(_ panel: QLPreviewPanel!) { list?.endQuickLook(panel) }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        let color = Palette.of(self).text
+        enumerateAvailableRowViews { rowView, _ in
+            (rowView.view(atColumn: 0) as? NameCellView)?.textField?.textColor = color
+            rowView.needsDisplay = true
+        }
+    }
 }
 
 // MARK: - status bar

@@ -903,5 +903,9 @@
 "Select none": "Poista valinnat",
 "Invert selection": "Käännä valinta",
 "Swipe to go back and forward": "Pyyhkäise taaksepäin ja eteenpäin",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Kaksi sormea vasemmalle tai oikealle kosketuslevyllä, kuten Finderissa. Noudattaa Kosketuslevy › Pyyhkäise sivujen välillä -asetusta Järjestelmäasetuksissa."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Kaksi sormea vasemmalle tai oikealle kosketuslevyllä, kuten Finderissa. Noudattaa Kosketuslevy › Pyyhkäise sivujen välillä -asetusta Järjestelmäasetuksissa.",
+"just now": "Juuri nyt",
+"{n} min ago": "{n} min sitten",
+"{n} h ago": "{n} t sitten",
+"{n} d ago": "{n} päivää sitten"
 }

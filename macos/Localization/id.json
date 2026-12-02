@@ -903,5 +903,9 @@
 "Select none": "Batalkan pilihan",
 "Invert selection": "Balikkan pilihan",
 "Swipe to go back and forward": "Geser untuk kembali dan maju",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dua jari ke kiri atau kanan pada trackpad, seperti di Finder. Mengikuti Trackpad › Geser di antara halaman di Pengaturan Sistem."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dua jari ke kiri atau kanan pada trackpad, seperti di Finder. Mengikuti Trackpad › Geser di antara halaman di Pengaturan Sistem.",
+"just now": "Baru saja",
+"{n} min ago": "{n} mnt lalu",
+"{n} h ago": "{n} j lalu",
+"{n} d ago": "{n} hari lalu"
 }

@@ -151,7 +151,8 @@ pub fn bind(cx: &mut App) {
     let f = Some(FOLDER_CTX);
     cx.bind_keys([KeyBinding::new("tab", LeaveTree, Some(TREE_CTX))]);
     // Tab and Shift+Tab walk the window's panes: the address bar, the folder tree, the file list (issue 38: "TAB does not work
-    // anywhere"). In the list's own context, nearer than the root's Tab; the tree's Shift+Tab goes up to the window's handler.
+    // anywhere"), and in the Open / Save dialog the name box after the list, as in Windows' own dialog. In the list's own
+    // context, nearer than the root's Tab; the tree's Shift+Tab goes up to the window's handler.
     cx.bind_keys([
         KeyBinding::new("tab", FocusNextPane, Some(FOLDER_CTX)),
         KeyBinding::new("shift-tab", FocusPrevPane, Some(FOLDER_CTX)),

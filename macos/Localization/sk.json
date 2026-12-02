@@ -903,5 +903,9 @@
 "Select none": "Zrušiť výber",
 "Invert selection": "Invertovať výber",
 "Swipe to go back and forward": "Prejdite prstom späť a dopredu",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dva prsty doľava alebo doprava na trackpade, ako vo Finderi. Riadi sa nastavením Trackpad › Prechádzanie medzi stránkami v Nastaveniach systému."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dva prsty doľava alebo doprava na trackpade, ako vo Finderi. Riadi sa nastavením Trackpad › Prechádzanie medzi stránkami v Nastaveniach systému.",
+"just now": "Práve teraz",
+"{n} min ago": "pred {n} min",
+"{n} h ago": "pred {n} h",
+"{n} d ago": "pred {n} dňami"
 }

@@ -470,47 +470,64 @@ pub fn read_volume(volume: &str, cancel: &std::sync::atomic::AtomicBool) -> std:
     let cluster = b.bytes_per_cluster as u64;
     // records beyond the table's size are not records yet
     let total = (mft.size / rs as u64) as usize;
-    let mut t = Table {
-        entries: Vec::with_capacity(total),
-        links: Vec::with_capacity(total),
-        pool: String::with_capacity(total * 16),
-    };
-    const CHUNK: usize = 8 << 20;
-    let mut buf = Aligned::new(CHUNK);
-    let mut number = 0usize;
-    for (start, count) in pieces {
-        let mut left = count * cluster;
-        let mut at = start.map(|s| s * cluster);
-        while left > 0 && number < total {
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(Error::new(ErrorKind::Interrupted, "cancelled"));
-            }
-            let len = (left as usize).min(CHUNK);
-            let Some(pos) = at else {
-                // a sparse piece holds no records
-                number += len / rs;
-                left -= len as u64;
-                continue;
-            };
-            let got = file.seek_read(buf.slice(len), pos)?;
-            if got == 0 {
-                break;
-            }
-            for rec in buf.slice(got).chunks_exact_mut(rs) {
-                if number >= total {
-                    break;
+    let mut t = Table { entries: vec![Entry::default(); total], links: Vec::with_capacity(total + total / 8), pool: String::with_capacity(total * 12) };
+    // The disk reads the next piece while the one before is parsed, and a piece is parsed on every core: one thread doing both took
+    // 9 s for a C: drive of 5.4 million records, the disk alone can read the table in about two.
+    const CHUNK: usize = 16 << 20;
+    let sector = b.bytes_per_sector as usize;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<std::io::Result<(usize, Aligned, usize)>>(3);
+    let read_all = move || -> std::io::Result<()> {
+        let mut number = 0usize;
+        for (start, count) in pieces {
+            let mut left = count * cluster;
+            let mut at = start.map(|s| s * cluster);
+            while left > 0 && number < total {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(Error::new(ErrorKind::Interrupted, "cancelled"));
                 }
-                if fixup(rec, b.bytes_per_sector as usize)
-                    && let Some(r) = parse_record(rec, number as u64)
-                {
-                    t.add(r);
+                let len = (left as usize).min(CHUNK);
+                let Some(pos) = at else {
+                    // a sparse piece holds no records
+                    number += len / rs;
+                    left -= len as u64;
+                    continue;
+                };
+                let mut buf = Aligned::new(len);
+                let got = file.seek_read(buf.slice(len), pos)?;
+                if got == 0 {
+                    return Ok(());
                 }
-                number += 1;
+                let first = number;
+                number += got / rs;
+                if tx.send(Ok((first, buf, got))).is_err() {
+                    return Ok(());
+                }
+                left -= got as u64;
+                at = Some(pos + got as u64);
             }
-            left -= got as u64;
-            at = Some(pos + got as u64);
         }
-    }
+        Ok(())
+    };
+    std::thread::scope(|sc| -> std::io::Result<()> {
+        let reader = sc.spawn(read_all);
+        for piece in rx {
+            let (first, mut buf, got) = piece?;
+            use rayon::prelude::*;
+            let records: Vec<Record> = buf
+                .slice(got)
+                .par_chunks_exact_mut(rs)
+                .enumerate()
+                .filter_map(|(i, rec)| {
+                    let n = first + i;
+                    (n < total && fixup(rec, sector)).then(|| parse_record(rec, n as u64)).flatten()
+                })
+                .collect();
+            for r in records {
+                t.add(r);
+            }
+        }
+        reader.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+    })?;
     Ok(t)
 }
 

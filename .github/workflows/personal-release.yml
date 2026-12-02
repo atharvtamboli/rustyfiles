@@ -2,7 +2,7 @@ name: Personal Windows release
 
 on:
   push:
-    branches: [personal-edition]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   release:
-    if: github.repository == 'atharvtamboli/rustyfiles'
+    if: github.repository == 'atharvtamboli/rustyfiles' && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     env:
       GH_TOKEN: ${{ github.token }}

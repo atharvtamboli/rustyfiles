@@ -903,5 +903,9 @@
 "Select none": "Deselectare tot",
 "Invert selection": "Inversare selecție",
 "Swipe to go back and forward": "Glisează pentru a merge înapoi și înainte",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Două degete la stânga sau la dreapta pe trackpad, ca în Finder. Urmează Trackpad › Glisare între pagini din Setări sistem."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Două degete la stânga sau la dreapta pe trackpad, ca în Finder. Urmează Trackpad › Glisare între pagini din Setări sistem.",
+"just now": "Chiar acum",
+"{n} min ago": "{n} min în urmă",
+"{n} h ago": "{n} h în urmă",
+"{n} d ago": "{n} zile în urmă"
 }
