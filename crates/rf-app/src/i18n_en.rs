@@ -2059,6 +2059,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Genişlet", "Expand"),
     ("Küçült", "Collapse"),
     ("Dock boyutu", "Dock size"),
+    ("Dock sag kenarda", "Dock on the right edge"),
+    ("Dock'u ekranin sag kenarina tasi. Kapaliyken alt kenarda kalir.", "Move the dock to the right edge. When off, it stays at the bottom."),
     ("Dock'un tamamı seçtiğiniz boyuta göre büyür ya da küçülür: adalar, simgeler, arama alanı, saat, tepsi simgeleri ve aralıklar. Orta, Dock'un her zamanki boyutudur. Değişiklik çalışan Dock'a hemen uygulanır.", "The whole dock grows or shrinks to the size you choose: the islands, the icons, the search field, the clock, the tray icons and the gaps. Medium is the dock's usual size. A change is applied to the running dock at once."),
     ("Orta boyut", "Medium"),
     ("Çok büyük", "Extra large"),

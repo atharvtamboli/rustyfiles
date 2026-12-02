@@ -14939,5 +14939,17 @@
   "key": "Adres çubuğuna @ad yazarak klasöre gidin. Eklemek için bir klasöre Shift basılıyken sağ tıklayıp \"Takma ad ver…\" seçin (ya da Ayarlar › Genel › Sağ tık menüsünde her zaman tüm komutlar).",
   "tr": "Adres çubuğuna @ad yazarak klasöre gidin. Eklemek için bir klasöre Shift basılıyken sağ tıklayıp \"Takma ad ver…\" seçin (ya da Ayarlar › Genel › Sağ tık menüsünde her zaman tüm komutlar).",
   "en": "Type @name in the address bar to go to a folder. To add one, right-click a folder with Shift held and choose \"Add alias…\" (or turn on Settings › General › Always every command in the right-click menu)."
+ },
+ {
+  "id": "cd401ec5",
+  "key": "Dock sag kenarda",
+  "tr": "Dock sag kenarda",
+  "en": "Dock on the right edge"
+ },
+ {
+  "id": "7ddaefd0",
+  "key": "Dock'u ekranin sag kenarina tasi. Kapaliyken alt kenarda kalir.",
+  "tr": "Dock'u ekranin sag kenarina tasi. Kapaliyken alt kenarda kalir.",
+  "en": "Move the dock to the right edge. When off, it stays at the bottom."
  }
 ]

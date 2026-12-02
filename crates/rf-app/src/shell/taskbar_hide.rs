@@ -33,6 +33,7 @@ use crate::settings::Settings;
 
 /// The dock's band as the dock last said it (`None` inside: it reserves none). `None` outside: the dock has not said yet.
 static BAND: Mutex<Option<Option<i32>>> = Mutex::new(None);
+static EDGE: Mutex<rf_win::dock::layout::DockEdge> = Mutex::new(rf_win::dock::layout::DockEdge::Bottom);
 
 /// Remembers the dock's band; true when it is not what was remembered before.
 fn note_band(band: Option<i32>) -> bool {
@@ -57,10 +58,15 @@ pub(super) fn other_bands() -> Vec<(String, i32)> {
 /// The dock reserves `band` px at the bottom of the primary monitor (device px), or none (`None`: `dock_reserve` is off). Costs a lock
 /// and a comparison when nothing changed and nothing is running; with the hide in force the work area follows.
 pub fn band_changed(band: Option<i32>, cx: &App) {
-    if note_band(band)
-        && let Some(h) = cx.try_global::<Hiding>()
-    {
-        h.hider.set_band(band);
+    let edge = crate::dock::host::dock_edge(cx);
+    let changed = {
+        let mut last = EDGE.lock().unwrap_or_else(|p| p.into_inner());
+        let changed = *last != edge;
+        *last = edge;
+        changed
+    };
+    if (note_band(band) || changed) && let Some(h) = cx.try_global::<Hiding>() {
+        h.hider.set_band_on(band, edge);
     }
 }
 
@@ -155,7 +161,7 @@ fn stale_check() {
         }
         log::warn!("taskbar hiding: the setting is off but an earlier run left a record of hidden windows; undoing it");
         let cfg = Config { state_dir: dir, guard_exe: taskbar_hide::guard_next_to_exe(), band_px: None, band_known: false };
-        match TaskbarHider::start(cfg) {
+        match TaskbarHider::start_on(cfg, crate::dock::host::dock_edge(cx)) {
             Ok(hider) => hider.finish(Duration::from_secs(10)),
             Err(e) => log::warn!("taskbar hiding: the earlier run's record could not be undone: {e}"),
         }
@@ -179,7 +185,7 @@ fn start(cx: &mut App) {
     let dir = state_dir.clone();
     let _ = std::thread::Builder::new().name("taskbar-autohide".into()).spawn(move || rf_win::taskbar_autohide::engage(&dir));
     let cfg = Config { state_dir, guard_exe: taskbar_hide::guard_next_to_exe(), band_px: band.flatten(), band_known: band.is_some() };
-    match TaskbarHider::start(cfg) {
+    match TaskbarHider::start_on(cfg, crate::dock::host::dock_edge(cx)) {
         Ok(hider) => {
             hider.set_wanted(true);
             let others = OTHER_BANDS.lock().unwrap_or_else(|p| p.into_inner()).clone();
