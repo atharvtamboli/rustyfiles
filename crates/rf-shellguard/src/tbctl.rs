@@ -158,6 +158,7 @@ pub struct Controller {
     band_owed: bool,
     /// The dock's band thickness in device px (`None`: the dock reserves none, `dock_reserve` is off). Session only.
     band_px: Option<i32>,
+    position: tbwork::DockEdge,
     /// The bands of the docks on the other monitors (monitor id, thickness in device px), as the host last said. Empty: none (the
     /// switch for a dock on every monitor is off, or one monitor, or `dock_reserve` is off): those monitors are given whole.
     other_bands: Vec<(String, i32)>,
@@ -197,6 +198,7 @@ impl Controller {
             throttle_said: false,
             band_owed: false,
             band_px: None,
+            position: tbwork::DockEdge::Bottom,
             other_bands: Vec::new(),
             band_known: false,
             edge: Edge::Free,
@@ -243,7 +245,12 @@ impl Controller {
 
     /// The band the dock wants kept free at the bottom of the primary monitor, when it is known at the start (before any window is
     /// hidden); later changes come through [`Controller::set_band`].
-    pub fn with_band(mut self, band_px: Option<i32>) -> Controller {
+    pub fn with_band(self, band_px: Option<i32>) -> Controller {
+        self.with_band_on(band_px, tbwork::DockEdge::Bottom)
+    }
+
+    pub fn with_band_on(mut self, band_px: Option<i32>, position: tbwork::DockEdge) -> Controller {
+        self.position = position;
         self.band_px = band_px;
         self.band_known = true;
         self
@@ -321,9 +328,14 @@ impl Controller {
 
     /// The dock's band changed (its size, or `dock_reserve`): while the edge is ours the work area follows.
     pub fn set_band(&mut self, w: &mut dyn HideWorld, band_px: Option<i32>) {
-        if band_px == self.band_px && self.band_known {
+        self.set_band_on(w, band_px, tbwork::DockEdge::Bottom);
+    }
+
+    pub fn set_band_on(&mut self, w: &mut dyn HideWorld, band_px: Option<i32>, position: tbwork::DockEdge) {
+        if band_px == self.band_px && position == self.position && self.band_known {
             return;
         }
+        self.position = position;
         self.band_px = band_px;
         self.band_known = true;
         self.band_owed = true;
@@ -605,7 +617,7 @@ impl Controller {
                 }
                 // 2. The dock lets go of its own band and places itself from the monitor's bottom edge.
                 if plan.primary_ours()
-                    && let Some(edge) = plan.dock_edge(self.band_px)
+                    && let Some(edge) = plan.dock_edge_on(self.band_px, self.position)
                 {
                     w.dock_take_edge(edge);
                     self.dock_edge = Some(edge);
@@ -647,7 +659,7 @@ impl Controller {
 
     /// Does the primary monitor's work area show that Explorer holds no band of the dock's any more?
     fn explorer_dropped_band(&mut self, w: &mut dyn HideWorld) -> bool {
-        let plan = tbwork::plan_edge(&w.monitors(), &self.bars, self.band_px);
+        let plan = tbwork::plan_edge_bands_on(&w.monitors(), &self.bars, self.band_px, &[], &[], self.position);
         !plan.primary().is_some_and(|m| m.band_held)
     }
 
@@ -662,7 +674,7 @@ impl Controller {
         let mons = w.monitors();
         let plan = self.plan(&mons);
         if plan.primary_ours()
-            && let Some(edge) = plan.dock_edge(self.band_px)
+            && let Some(edge) = plan.dock_edge_on(self.band_px, self.position)
             && self.dock_edge != Some(edge)
         {
             w.dock_take_edge(edge);
@@ -681,7 +693,7 @@ impl Controller {
     /// What the rules want on these monitors, from the bars we hid, the band of the dock on the primary one, the bands of the docks on
     /// the others and the rectangles this controller set itself.
     fn plan(&self, mons: &[MonitorGeom]) -> tbwork::EdgePlan {
-        tbwork::plan_edge_bands(mons, &self.bars, self.band_px, &self.held_rects(), &self.other_bands)
+        tbwork::plan_edge_bands_on(mons, &self.bars, self.band_px, &self.held_rects(), &self.other_bands, self.position)
     }
 
     /// Writes the user's own work area of every monitor that is or is about to be ours into the state file (with `pending_restore`),
