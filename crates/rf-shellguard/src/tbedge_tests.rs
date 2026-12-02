@@ -241,6 +241,28 @@ fn settled() -> (Controller, FakeWorld) {
 }
 
 #[test]
+fn a_parked_taskbar_losing_the_entire_band_recovers_even_after_the_normal_throttle() {
+    let (mut c, mut w) = settled();
+    for _ in 0..8 {
+        w.monitors[0].work = [0, 0, 2560, 1392];
+        w.now += 1_000;
+        c.work_area_changed(&mut w);
+    }
+    w.desktop.borrow_mut().iter_mut().find(|x| x.class == PRIMARY).unwrap().rect = [0, 1438, 2560, 1486];
+    w.monitors[0].work = A;
+    c.tick(&mut w);
+    assert_eq!(work_a(&w), [0, 0, 2560, 1362]);
+
+    w.monitors[0].work = A;
+    w.now += 1_000;
+    c.tick(&mut w);
+    assert_eq!(work_a(&w), A, "repeated recovery is rate limited");
+    w.now += 1_001;
+    c.tick(&mut w);
+    assert_eq!(work_a(&w), [0, 0, 2560, 1362]);
+}
+
+#[test]
 fn switching_off_puts_things_back_in_a_fixed_order_and_the_dock_registers_its_band_again() {
     let (mut c, mut w) = settled();
     c.set_wanted(&mut w, false);
