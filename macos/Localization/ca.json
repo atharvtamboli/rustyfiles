@@ -903,5 +903,9 @@
 "Select none": "No en seleccionis cap",
 "Invert selection": "Inverteix la selecció",
 "Swipe to go back and forward": "Lliscar per tornar i avançar",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dos dits cap a l'esquerra o a la dreta al trackpad, com al Finder. Segueix Trackpad › Lliscar entre pàgines a Configuració del sistema."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dos dits cap a l'esquerra o a la dreta al trackpad, com al Finder. Segueix Trackpad › Lliscar entre pàgines a Configuració del sistema.",
+"just now": "Ara mateix",
+"{n} min ago": "fa {n} min",
+"{n} h ago": "fa {n} h",
+"{n} d ago": "fa {n} dies"
 }

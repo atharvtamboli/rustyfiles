@@ -432,7 +432,7 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
             cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
             waited += ms;
             let hwnd = shown_hwnd.get();
-            if hwnd == 0 || rf_win::window::is_foreground(hwnd) {
+            if !should_retry_picker_front(hwnd, rf_win::window::foreground(), rf_win::window::app_in_front()) {
                 break;
             }
             log::info!("picker: not in front after {ms} ms, bringing it forward");
@@ -459,8 +459,9 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
                 break;
             }
             // For the first seconds, whoever puts the app back over the picker (the app's own
-            // activation, a late show) is answered: the picker goes back above it.
-            if owner != 0 && t <= 3_000 && rf_win::window::is_above(hwnd, owner) == Some(false) {
+            // activation, a late show) is answered: the picker goes back above it — unless another
+            // window of ours (such as a newly opened main window, issue 658) now holds the front.
+            if owner != 0 && t <= 3_000 && !rf_win::window::app_in_front() && rf_win::window::is_above(hwnd, owner) == Some(false) {
                 dialog_log(&format!("app picker at {t} ms: under its owner again, raised"));
                 raise_off_thread(hwnd);
             }
@@ -479,6 +480,27 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Whether the picker's startup retry loop should keep pulling the dialog back to the front.
+/// Stops once the picker itself or another window of our own process (such as a newly opened
+/// RustyFiles window from "Open in New Window", issue 658) already holds the foreground.
+fn should_retry_picker_front(picker_hwnd: isize, front_hwnd: isize, front_is_our_app: bool) -> bool {
+    picker_hwnd != 0 && front_hwnd != picker_hwnd && !front_is_our_app
+}
+
+#[cfg(test)]
+mod front_retry_tests {
+    use super::should_retry_picker_front;
+
+    #[test]
+    fn stops_retrying_once_picker_or_another_rustyfiles_window_is_in_front() {
+        assert!(!should_retry_picker_front(0, 100, false), "invalid picker hwnd");
+        assert!(!should_retry_picker_front(42, 42, true), "picker itself is foreground");
+        assert!(!should_retry_picker_front(42, 99, true), "another RustyFiles window is foreground");
+        assert!(should_retry_picker_front(42, 99, false), "host app or another app is foreground");
+        assert!(should_retry_picker_front(42, 0, false), "nothing is foreground");
+    }
 }
 
 /// Raises the picker above its owner on a short-lived thread: the owner moves with it, and a

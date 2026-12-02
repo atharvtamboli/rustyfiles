@@ -903,5 +903,9 @@
 "Select none": "全部取消选择",
 "Invert selection": "反选",
 "Swipe to go back and forward": "轻扫以前进或后退",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "在触控板上用两指向左或向右滑动，与 Finder 一致。跟随系统设置中的“触控板 › 在页面间轻扫”。"
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "在触控板上用两指向左或向右滑动，与 Finder 一致。跟随系统设置中的“触控板 › 在页面间轻扫”。",
+"just now": "刚刚",
+"{n} min ago": "{n} 分钟前",
+"{n} h ago": "{n} 小时前",
+"{n} d ago": "{n} 天前"
 }

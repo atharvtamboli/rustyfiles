@@ -320,6 +320,17 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
     override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { list?.beginQuickLook(panel) }
     override func endPreviewPanelControl(_ panel: QLPreviewPanel!) { list?.endQuickLook(panel) }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        let p = Palette.of(self)
+        for item in visibleItems() {
+            guard let t = item as? TileItem else { continue }
+            t.tile.label.textColor = p.text
+            t.tile.facts.textColor = p.textSecondary
+            t.tile.needsDisplay = true
+        }
+    }
 }
 
 /// A group's header in the grid: the title in the accent, medium, then a line (the list's

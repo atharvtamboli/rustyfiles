@@ -903,5 +903,9 @@
 "Select none": "Без избор",
 "Invert selection": "Обръщане на избора",
 "Swipe to go back and forward": "Плъзгане за назад и напред",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Два пръста наляво или надясно на тракпада, както във Finder. Следва Тракпад › Превъртане между страници в Системни настройки."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Два пръста наляво или надясно на тракпада, както във Finder. Следва Тракпад › Превъртане между страници в Системни настройки.",
+"just now": "Току-що",
+"{n} min ago": "преди {n} мин",
+"{n} h ago": "преди {n} ч",
+"{n} d ago": "преди {n} дни"
 }

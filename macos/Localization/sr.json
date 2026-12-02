@@ -903,5 +903,9 @@
 "Select none": "Поништи избор",
 "Invert selection": "Обрни селекцију",
 "Swipe to go back and forward": "Превуци за назад и напред",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Два прста улево или удесно на трекпеду, као у Finder-у. Прати Трекпед › Превлачење између страница у Системским подешавањима."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Два прста улево или удесно на трекпеду, као у Finder-у. Прати Трекпед › Превлачење између страница у Системским подешавањима.",
+"just now": "Управо сада",
+"{n} min ago": "{n} мин раније",
+"{n} h ago": "{n} ч раније",
+"{n} d ago": "{n} дана раније"
 }

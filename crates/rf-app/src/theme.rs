@@ -270,6 +270,22 @@ pub fn window_material(wanted: WindowBackgroundAppearance) -> WindowBackgroundAp
     }
 }
 
+/// [`window_material`] for a window other than the main one (Properties, Downloads, DirectLook): an opaque one with "ClearType text"
+/// while the material is Solid, so that GPUI draws its text with ClearType. These windows paint their own ground in Solid anyway.
+pub fn cleartype_material(wanted: WindowBackgroundAppearance) -> WindowBackgroundAppearance {
+    if cleartype_solid() { WindowBackgroundAppearance::Opaque } else { window_material(wanted) }
+}
+
+/// Whether [`cleartype_material`] makes windows opaque now.
+pub fn cleartype_solid() -> bool {
+    crate::settings::solid_cleartype() && crate::settings::solid_backdrop()
+}
+
+/// What an opaque popup paints behind its content: the colour Windows 11 uses for a flyout without transparency.
+pub fn cleartype_popup_fill(p: &Palette) -> Option<Hsla> {
+    cleartype_solid().then(|| if p.dark { hex(0x2C2C2C) } else { hex(0xF9F9F9) })
+}
+
 /// [`window_material`] for a MAIN window: on a Windows without materials it may still have Acrylic, the old blur behind it, when that
 /// is the chosen material (`settings::main_window_only`, issue 78). Popups never ask this.
 pub fn main_window_material(wanted: WindowBackgroundAppearance) -> WindowBackgroundAppearance {

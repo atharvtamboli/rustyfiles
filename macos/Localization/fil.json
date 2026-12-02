@@ -903,5 +903,9 @@
 "Select none": "Walang piliin",
 "Invert selection": "Baligtarin ang pagpili",
 "Swipe to go back and forward": "Mag-swipe pabalik at pasulong",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dalawang daliri pakaliwa o pakanan sa trackpad, gaya sa Finder. Sumusunod sa Trackpad › Mag-swipe sa pagitan ng mga page sa Mga Setting ng System."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dalawang daliri pakaliwa o pakanan sa trackpad, gaya sa Finder. Sumusunod sa Trackpad › Mag-swipe sa pagitan ng mga page sa Mga Setting ng System.",
+"just now": "Ngayon lang",
+"{n} min ago": "{n} min ang nakalipas",
+"{n} h ago": "{n} h ang nakalipas",
+"{n} d ago": "{n} araw ang nakalipas"
 }

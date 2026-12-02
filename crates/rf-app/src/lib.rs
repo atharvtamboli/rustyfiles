@@ -392,9 +392,33 @@ pub fn open_main_window_made(
 /// (`rf_win::switcher::activate`): the plain call, then the thread-input route, and a flash of its taskbar button when Windows
 /// still refuses. No key is sent.
 pub fn open_main_window_in_front(start: Option<Location>, cx: &mut App) -> Option<rf_win::switcher::activate::Outcome> {
-    let handle = open_main_window_handle(start, None, None, cx)?;
+    open_main_window_in_front_at(start, None, cx)
+}
+
+/// [`open_main_window_in_front`] at explicit `bounds` (issue 658: "Open in New Window" from Save/Open
+/// modals and workspace actions must transfer both Win32 foreground and GPUI focus to the new window).
+pub fn open_main_window_in_front_at(
+    start: Option<Location>,
+    bounds: Option<WindowBounds>,
+    cx: &mut App,
+) -> Option<rf_win::switcher::activate::Outcome> {
+    let (handle, ws) = open_main_window_handle(start, None, bounds, cx)?;
     let hwnd = handle.update(cx, |_, window, _| look::window::hwnd_of(window)).ok().filter(|h| *h != 0)?;
-    Some(rf_win::switcher::activate::activate(&mut rf_win::switcher::activate::Win32Ops, hwnd))
+    let outcome = rf_win::switcher::activate::activate(&mut rf_win::switcher::activate::Win32Ops, hwnd);
+    let _ = handle.update(cx, |_, window, _| {
+        let ws = ws.clone();
+        // Once the first frame draws (and any closing context-menu popup finishes destroying on the
+        // next loop turn), ensure the new window keeps foreground if our app still owns it and focus
+        // its active folder view so keyboard input works right away.
+        window.on_next_frame(move |window, cx| {
+            let hwnd = look::window::hwnd_of(window);
+            if hwnd != 0 && !rf_win::window::is_foreground(hwnd) && rf_win::window::app_in_front() {
+                rf_win::switcher::activate::activate(&mut rf_win::switcher::activate::Win32Ops, hwnd);
+            }
+            ws.update(cx, |ws, cx| ws.focus_active(window, cx));
+        });
+    });
+    Some(outcome)
 }
 
 fn open_main_window_handle(
@@ -402,7 +426,7 @@ fn open_main_window_handle(
     ipc: Option<futures::channel::mpsc::UnboundedReceiver<String>>,
     bounds: Option<WindowBounds>,
     cx: &mut App,
-) -> Option<AnyWindowHandle> {
+) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
     let (bounds, display_id) = match bounds {
         Some(bounds) => (bounds, None),
         None => {
@@ -418,7 +442,7 @@ fn open_main_window_handle(
         ..TitleBar::window_options()
     };
     match gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Workspace::new(start, ipc, window, cx))) {
-        Ok((handle, _)) => Some(handle),
+        Ok((handle, ws)) => Some((handle, ws)),
         Err(e) => {
             log::error!("open window: {e:#}");
             rf_win::handover::trace("open window: failed");

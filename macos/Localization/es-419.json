@@ -903,5 +903,9 @@
 "Select none": "No seleccionar ninguno",
 "Invert selection": "Invertir selección",
 "Swipe to go back and forward": "Desliza para ir atrás y adelante",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dos dedos a la izquierda o a la derecha en el trackpad, como en Finder. Sigue Trackpad › Deslizar entre páginas en Ajustes del Sistema."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Dos dedos a la izquierda o a la derecha en el trackpad, como en Finder. Sigue Trackpad › Deslizar entre páginas en Ajustes del Sistema.",
+"just now": "Justo ahora",
+"{n} min ago": "hace {n} min",
+"{n} h ago": "hace {n} h",
+"{n} d ago": "hace {n} días"
 }

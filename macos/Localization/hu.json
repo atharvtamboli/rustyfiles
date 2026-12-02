@@ -903,5 +903,9 @@
 "Select none": "Kijelölés megszüntetése",
 "Invert selection": "Kijelölés megfordítása",
 "Swipe to go back and forward": "Lapozás vissza és előre",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Két ujjal balra vagy jobbra az érintőpadon, ahogy a Finderben. A Rendszerbeállítások Érintőpad › Lapozás oldalak között beállítását követi."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Két ujjal balra vagy jobbra az érintőpadon, ahogy a Finderben. A Rendszerbeállítások Érintőpad › Lapozás oldalak között beállítását követi.",
+"just now": "Az imént",
+"{n} min ago": "{n} perc ezelőtt",
+"{n} h ago": "{n} ó ezelőtt",
+"{n} d ago": "{n} nap ezelőtt"
 }

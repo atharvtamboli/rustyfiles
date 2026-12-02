@@ -903,5 +903,9 @@
 "Select none": "Зняць выбар",
 "Invert selection": "Інвертаваць выбранае",
 "Swipe to go back and forward": "Гартаць назад і наперад",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Два пальцы ўлева або ўправа на трэкпадзе, як у Finder. Адпавядае Трэкпад › Гартаць паміж старонкамі ў Сістэмных наладах."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "Два пальцы ўлева або ўправа на трэкпадзе, як у Finder. Адпавядае Трэкпад › Гартаць паміж старонкамі ў Сістэмных наладах.",
+"just now": "Толькі што",
+"{n} min ago": "{n} хв таму",
+"{n} h ago": "{n} гадз таму",
+"{n} d ago": "{n} дзён таму"
 }

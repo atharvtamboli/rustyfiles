@@ -903,5 +903,9 @@
 "Select none": "בטל בחירה",
 "Invert selection": "הפוך בחירה",
 "Swipe to go back and forward": "החלקה לחזרה ולהמשך",
-"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "שתי אצבעות שמאלה או ימינה על משטח המגע, כמו ב-Finder. פועל לפי משטח מגע › החלקה בין דפים בהגדרות מערכת."
+"Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "שתי אצבעות שמאלה או ימינה על משטח המגע, כמו ב-Finder. פועל לפי משטח מגע › החלקה בין דפים בהגדרות מערכת.",
+"just now": "זה עתה",
+"{n} min ago": "לפני {n} דק׳",
+"{n} h ago": "לפני {n} שע׳",
+"{n} d ago": "לפני {n} ימים"
 }

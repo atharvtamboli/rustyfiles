@@ -201,12 +201,17 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         scroll.hasVerticalScroller = true
         scroll.scrollerStyle = .overlay
         scroll.automaticallyAdjustsContentInsets = false
-        scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
+        scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 4 + Self.tailRoom, right: 0)
+        scroll.emptyMenu = { [weak self] in
+            guard let self else { return nil }
+            self.table.deselectAll(nil)
+            return self.contextMenu()
+        }
 
         tileLayout.itemSize = NSSize(width: TileMetrics.width, height: TileMetrics.rowHeight - TileMetrics.gap)
         tileLayout.minimumInteritemSpacing = TileMetrics.gap
         tileLayout.minimumLineSpacing = TileMetrics.gap
-        tileLayout.sectionInset = NSEdgeInsets(top: TileMetrics.padY, left: TileMetrics.padX, bottom: TileMetrics.padY, right: TileMetrics.padX)
+        tileLayout.sectionInset = NSEdgeInsets(top: TileMetrics.padY, left: TileMetrics.padX, bottom: TileMetrics.padY + Self.tailRoom, right: TileMetrics.padX)
         tiles.collectionViewLayout = tileLayout
         tiles.register(TileItem.self, forItemWithIdentifier: TileItem.id)
         tiles.register(GridGroupHeader.self, forSupplementaryViewOfKind: NSCollectionView.elementKindSectionHeader, withIdentifier: GridGroupHeader.id)
@@ -439,9 +444,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         tileScroll.frame = NSRect(x: 0, y: barH, width: b.width, height: b.height - statusH - barH)
         if listByColumns {
             // List: filled column by column, each column as wide as its longest name
-            if tileLayout.scrollDirection != .horizontal || tileLayout.sectionInset.right != TileMetrics.padX {
+            if tileLayout.scrollDirection != .horizontal || tileLayout.sectionInset.right != TileMetrics.padX + Self.tailRoom {
                 tileLayout.scrollDirection = .horizontal
-                tileLayout.sectionInset.right = TileMetrics.padX
+                tileLayout.sectionInset.right = TileMetrics.padX + Self.tailRoom
+                tileLayout.sectionInset.bottom = TileMetrics.padY
                 listWidths = nil
                 tileLayout.invalidateLayout()
             }
@@ -452,6 +458,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         } else {
             if tileLayout.scrollDirection != .vertical {
                 tileLayout.scrollDirection = .vertical
+                tileLayout.sectionInset.bottom = TileMetrics.padY + Self.tailRoom
                 tileLayout.invalidateLayout()
             }
             // as many columns as fit, left-aligned with 4 between them (not spread out)
@@ -1123,13 +1130,14 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     /// Writes the selected members of the archive into a scratch folder, then hands their
     /// new files to `done` (to open, preview or copy them).
-    private func extractSelected(from archive: ArchiveView, done: @escaping ([URL]) -> Void) {
+    /// `preview`: a copy the user did not ask for (Quick Look), which stops at a size limit.
+    private func extractSelected(from archive: ArchiveView, preview: Bool = false, done: @escaping ([URL]) -> Void) {
         let inner = selectedInner(archive)
         guard !inner.isEmpty else { return }
         let a = archive.archive
         run {
             let dest = ArchiveStore.scratchFolder()
-            _ = try a.extract(innerPaths: inner, dest: dest.path)
+            _ = try preview ? a.extractForPreview(innerPaths: inner, dest: dest.path) : a.extract(innerPaths: inner, dest: dest.path)
             return inner.map { dest.appendingPathComponent($0) }
         } done: { done($0) }
     }
@@ -2234,7 +2242,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible, panel.dataSource === self
             else { return }
             let wanted = selectedInner(archive)
-            extractSelected(from: archive) { [weak self] urls in
+            extractSelected(from: archive, preview: true) { [weak self] urls in
                 guard let self, self.archive.map({ self.selectedInner($0) }) == wanted else { return }
                 self.previewURLs = urls
                 panel.reloadData()
@@ -2335,6 +2343,11 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     // MARK: List, column by column (folder_view.rs `list_column_widths`)
+
+    /// Empty room kept after the last item (below it, or right of List's last column), so a
+    /// full folder still has somewhere to right-click for its own menu (Open in Terminal, New,
+    /// Paste…).
+    static let tailRoom: CGFloat = 56
 
     /// List without groups fills column by column and scrolls sideways, as on Windows.
     var listByColumns: Bool { viewMode == .list && gridTitles.isEmpty }

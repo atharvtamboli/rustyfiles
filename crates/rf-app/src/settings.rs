@@ -404,6 +404,8 @@ pub struct MenuPrefs {
     /// A right click opens Windows' classic menu (the one Shift+right-click gives) instead of ours: for those who set Windows 11 to
     /// the classic menu everywhere (Discord, 2026-11-29).
     pub always_classic: bool,
+    /// A right click on Home's recent items opens rustyfiles' own menu, as on any file, instead of Windows' (issue 594).
+    pub home_recent_own_menu: bool,
     /// Show the "Open" item in the context menu.
     pub open: bool,
     /// Show the "Properties" item in the context menu.
@@ -432,6 +434,7 @@ impl Default for MenuPrefs {
             shell_submenu: true,
             prefer_classic_commands: false,
             always_classic: false,
+            home_recent_own_menu: false,
             open: true,
             properties: true,
             refresh: true,
@@ -559,6 +562,10 @@ pub struct Settings {
     /// UI language (`system` follows the Windows UI language).
     pub language: Lang,
     pub default_view: DefaultView,
+    /// The size a folder without a layout of its own opens at (Discussion 730): the row size of Details and List, and the tile size
+    /// of the grid, as indexes of their size steps (0 the smallest, 4 the largest).
+    pub default_row_size: u8,
+    pub default_grid_size: u8,
     pub show_hidden: bool,
     pub preview_open: bool,
     /// The preview pane of the Open/Save dialogs, kept apart from the main windows' (shown until it is closed once: issue 87).
@@ -751,6 +758,9 @@ pub struct Settings {
     pub dual_pane_new_tabs: bool,
     /// Dual pane side by side (true) or stacked (false).
     pub dual_pane_vertical: bool,
+    /// In dual pane, each pane shows its own folder's path above it (on): the address bar shows only the active pane's, and to see
+    /// where the other one is one had to switch to it (Discussion 732).
+    pub dual_pane_paths: bool,
     /// The share of the tab the first pane takes (the left one, or the upper one when stacked): the divider between the two panes is
     /// dragged (issue 284: "I kept trying to drag the middle divider, but I cannot"). 0.5 is the middle.
     pub dual_pane_split: f32,
@@ -788,6 +798,9 @@ pub struct Settings {
     /// A small play mark on a video's thumbnail in the grid, so that it is told from a picture (issue 452).
     pub video_badge: bool,
     pub backdrop: BackdropPref,
+    /// "ClearType text" with the Solid material: its windows are opaque, and so are solid menus' windows, so that GPUI draws their
+    /// text with ClearType (it does only in an opaque window). Off: Mica under the palette's opaque colour, as Solid always had.
+    pub solid_cleartype: bool,
     /// Background tint color (0xRRGGBB), `None` = the backdrop as is.
     pub tint: Option<u32>,
     pub background_image: Option<PathBuf>,
@@ -828,6 +841,9 @@ pub struct Settings {
     /// Names starting with "." count as hidden when off.
     pub show_dot_files: bool,
     pub show_thumbnails: bool,
+    /// Until an item's own picture comes, and in the preview pane for what has none, Windows' icon for its type (a folder's, a file
+    /// type's, a custom one) instead of ours; while Windows' icon is on its way, nothing (issue 695).
+    pub windows_placeholder_icons: bool,
     /// The marks sync and version-control programs put on icons in Explorer (Google Drive, OneDrive, TortoiseGit, Dropbox), drawn
     /// over ours. A user on Discord, 2026-11-20.
     pub show_overlays: bool,
@@ -954,6 +970,9 @@ pub struct Settings {
     pub text_editor_path: String,
     /// The program every Git command runs (another Git, or `wslgit.exe`); empty: `git` from the PATH.
     pub git_path: String,
+    /// Git status in the list (the column, the mark after a name, the commit columns) inside repositories (on). Off: no Git command
+    /// is run for the list at all (Discussion 734: a Downloads folder inside a repository showed marks its owner never wanted).
+    pub git_integration: bool,
 
     // ---- Advanced
     pub show_flatten: bool,
@@ -1028,6 +1047,8 @@ pub struct Settings {
     /// A thin "Show desktop" strip at the right end of the primary monitor's right island, after the bell, as on Windows' taskbar (off;
     /// issue 127).
     pub dock_show_desktop: bool,
+    /// The Dock's clock shows the seconds, and is then drawn again every second (off by default).
+    pub dock_clock_seconds: bool,
     /// The app's name under each icon of the middle island (off). Issue 137: "would really like to see app names under the icon".
     pub dock_labels: bool,
     /// Pinned apps that are not running stand in the left island, as launchers; the middle one holds the running apps (off). Issue 137:
@@ -1139,6 +1160,8 @@ pub struct Settings {
     pub ferry_name: String,
     /// Where received files go; empty: the Downloads folder.
     pub ferry_inbox: String,
+    /// Where HyperDownload puts what the browsers hand it; empty: the Downloads folder (HyperDownload issues 1 and 3).
+    pub hd_downloads: String,
     /// Files from a trusted device are taken without asking, into the folder above (on).
     pub ferry_auto_accept_trusted: bool,
 }
@@ -1181,6 +1204,8 @@ impl Default for Settings {
             theme: ThemePref::System,
             language: Lang::System,
             default_view: DefaultView::Adaptive,
+            default_row_size: 1,
+            default_grid_size: 2,
             show_hidden: false,
             preview_open: true,
             picker_preview_open: true,
@@ -1259,6 +1284,7 @@ impl Default for Settings {
             sessions_in_this_window: false,
             dual_pane_new_tabs: false,
             dual_pane_vertical: true,
+            dual_pane_paths: true,
             dual_pane_split: 0.5,
             menu: MenuPrefs::default(),
             smooth_scroll: true,
@@ -1277,6 +1303,7 @@ impl Default for Settings {
             props_size: None,
             app_icon: None,
             backdrop: BackdropPref::Mica,
+            solid_cleartype: false,
             tint: None,
             background_image: None,
             background_opacity: 0.2,
@@ -1300,6 +1327,7 @@ impl Default for Settings {
             show_system_files: false,
             show_dot_files: true,
             show_thumbnails: true,
+            windows_placeholder_icons: false,
             show_overlays: true,
             show_checkboxes: false,
             state_api: false,
@@ -1359,6 +1387,7 @@ impl Default for Settings {
             terminal_path: String::new(),
             text_editor_path: String::new(),
             git_path: String::new(),
+            git_integration: true,
             show_flatten: false,
             space_quicklook: false,
             directlook_enabled: true,
@@ -1386,6 +1415,7 @@ impl Default for Settings {
             dock_adaptive_tone: true,
             dock_performance: false,
             dock_show_desktop: false,
+            dock_clock_seconds: false,
             dock_labels: false,
             dock_pins_left: false,
             dock_hide_places: false,
@@ -1430,6 +1460,7 @@ impl Default for Settings {
             ferry_visibility: FerryVisibility::Trusted,
             ferry_name: String::new(),
             ferry_inbox: String::new(),
+            hd_downloads: String::new(),
             ferry_auto_accept_trusted: true,
         }
     }
@@ -1451,6 +1482,9 @@ static ICON_PACK: std::sync::OnceLock<parking_lot::RwLock<String>> = std::sync::
 /// The surface value (0..=100) the palette reads on every call, cheaper than the settings struct.
 static HG_SURFACE: AtomicU8 = AtomicU8::new(HG_DEFAULT[4]);
 static SOLID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOME_RECENT_OWN_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WINDOWS_PLACEHOLDER_ICONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SOLID_CLEARTYPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The chosen material is one a Windows without materials can still give the MAIN window (Acrylic, HyperGlass): see
 /// [`main_window_only`].
 static MAIN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1472,6 +1506,31 @@ pub fn animations() -> bool {
 
 /// "Solid" background material: the palette paints an opaque window background. Also on a Windows without materials, whatever the
 /// setting says and in every process (a side process that never loads these settings asks too).
+/// Settings › Right-click menu › "rustyfiles' menu on Recent items", read by the list's selection (where there is no `App`).
+pub fn home_recent_own_menu() -> bool {
+    HOME_RECENT_OWN_MENU.load(Ordering::Relaxed)
+}
+
+/// Settings › "Windows' icons while pictures load", read where there is no `App` at hand.
+pub fn windows_placeholder_icons() -> bool {
+    WINDOWS_PLACEHOLDER_ICONS.load(Ordering::Relaxed)
+}
+
+/// The picture of an item whose own (Windows') icon has not come yet: ours, or with `windows_placeholder_icons` an empty box of its
+/// size, so that nothing of ours shows for a moment before Windows' icon.
+pub fn loading_icon(icon: gpui_kit::assets::IconName, size: Pixels, color: Hsla) -> AnyElement {
+    if windows_placeholder_icons() {
+        div().size(size).flex_shrink_0().into_any_element()
+    } else {
+        gpui_kit::component::Icon::new(icon).size(size).flex_shrink_0().text_color(color).into_any_element()
+    }
+}
+
+/// Settings › Appearance › "ClearType text" (shown with the Solid material), read where there is no `App` at hand.
+pub fn solid_cleartype() -> bool {
+    SOLID_CLEARTYPE.load(Ordering::Relaxed)
+}
+
 pub fn solid_backdrop() -> bool {
     SOLID.load(Ordering::Relaxed) || (!materials_available() && !MAIN_ONLY.load(Ordering::Relaxed))
 }
@@ -1790,6 +1849,9 @@ impl Settings {
         rf_core::format::set_decimal_sizes(self.decimal_sizes);
         rf_core::format::set_binary_prefixes(self.binary_prefixes);
         SOLID.store(self.backdrop == BackdropPref::Solid, Ordering::Relaxed);
+        HOME_RECENT_OWN_MENU.store(self.menu.home_recent_own_menu, Ordering::Relaxed);
+        WINDOWS_PLACEHOLDER_ICONS.store(self.windows_placeholder_icons, Ordering::Relaxed);
+        SOLID_CLEARTYPE.store(self.solid_cleartype, Ordering::Relaxed);
         MAIN_ONLY.store(main_window_only(self.backdrop), Ordering::Relaxed);
         // (the Dock's performance mode: no motion in the Dock's process, whatever the app's own setting)
         let dock_still = self.dock_performance && crate::background::DOCK_PROCESS.load(Ordering::Relaxed);
@@ -1872,6 +1934,13 @@ pub fn apply_component_theme(cx: &mut App) {
     // The component root paints the theme background under every window; keep it clear so
     // the Mica backdrop shows through (our own surfaces bring their own fills).
     Theme::update(cx, |t| t.background = gpui_kit::transparent_black());
+    // Selected text in the inputs (the address bar, rename, search) in the accent: the toolkit's own light selection was all but
+    // invisible on our light surfaces (issue 726).
+    Theme::update(cx, |t| {
+        let dark = t.mode.is_dark();
+        let p = if dark { crate::theme::Palette::dark() } else { crate::theme::Palette::light() };
+        t.selection = p.accent.opacity(if dark { 0.45 } else { 0.32 });
+    });
     // the chosen font, else Windows 11's own typeface (optical sizes) when present
     if let Some(f) = cx.global::<Settings>().font.clone() {
         Theme::update(cx, |t| t.font_family = f.into());
