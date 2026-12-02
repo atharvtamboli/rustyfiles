@@ -2469,5 +2469,16 @@
  "7e55fbf3": "Iniuulat ng Windows na umiikot na disk ito: kapag sabay-sabay na kinopya ang maraming file, palipat-lipat ang ulo ng disk sa mga ito at maaaring bumagal nang malaki ang pagkopya.",
  "ff28e1db": "Iniuulat ng Windows na NVMe SSD na walang DRAM ito: sa malalaking pagkopya, maaaring bumaba ang bilis kapag puno na ang cache ng disk.",
  "c681d9b3": "Hindi ito iniuulat ng Windows bilang umiikot na disk: isa-isang kinokopya ang mga file, at mas mabagal ang pagkopya kaysa kailangan.",
- "e62dacfe": "Iniuulat ng Windows na ibang uri ang drive na ito; nakaayos ang pagkopya para sa uri na pinili mo."
+ "e62dacfe": "Iniuulat ng Windows na ibang uri ang drive na ito; nakaayos ang pagkopya para sa uri na pinili mo.",
+ "7bd35446": "I-type ang @name sa address bar para pumunta sa isang folder. Para magdagdag ng isa, i-right-click ang folder habang nakapindot ang Shift at piliin ang \"Idagdag ang alias…\" (o i-on sa Mga Setting › General › Palaging ipakita ang bawat command sa right-click menu).",
+ "22203b5e": "Laki ng teksto ng sidebar",
+ "3a64fe4d": "Ang laki ng teksto ng sidebar lamang; mananatili ang itsura ng iba pang bahagi ng window",
+ "845aa8fc": "Kapareho ng window",
+ "4480b4fe": "Compact na sidebar",
+ "74962df3": "Mga tab",
+ "4a39f235": "Toolbar",
+ "4be1d184": "Listahan ng file",
+ "c70d2cd3": "Mas manipis na hilera sa sidebar: mas maraming lugar ang makikita nang hindi nag-i-scroll",
+ "d2dad715": "Umaabot ang mga tab sa itaas ng screen kapag naka-maximize ang window",
+ "ccc1f993": "Ilipat ang pointer sa pinakataas ng screen at i-click ang isang tab. Kapag naka-off, mananatili ang guhit sa itaas ng mga tab para mahawakan ang window."
 }

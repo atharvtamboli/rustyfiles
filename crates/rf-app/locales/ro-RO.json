@@ -2469,5 +2469,16 @@
  "7e55fbf3": "Windows raportează acest disc ca fiind rotativ: copierea mai multor fișiere simultan face capul să sară între ele și poate încetini mult copierea.",
  "ff28e1db": "Windows raportează acest disc ca SSD fără DRAM: la copieri mari, viteza poate scădea când memoria cache a discului se umple.",
  "c681d9b3": "Windows nu raportează acest disc ca disc rotativ: fișierele sunt copiate unul câte unul, iar copierea este mai lentă decât ar trebui.",
- "e62dacfe": "Windows raportează această unitate ca alt tip; copierea este configurată pentru tipul ales."
+ "e62dacfe": "Windows raportează această unitate ca alt tip; copierea este configurată pentru tipul ales.",
+ "7bd35446": "Scrieți @nume în bara de adrese pentru a merge la un folder. Pentru a adăuga unul, faceți clic dreapta pe un folder ținând apăsată tasta Shift și alegeți „Adaugă alias…” (sau activați Setări › General › Afișează întotdeauna toate comenzile din meniul clic dreapta).",
+ "22203b5e": "Dimensiunea textului din bara laterală",
+ "3a64fe4d": "Dimensiunea textului doar din bara laterală; restul ferestrei rămâne neschimbat",
+ "845aa8fc": "Aceeași ca fereastra",
+ "4480b4fe": "Bară laterală compactă",
+ "74962df3": "File",
+ "4a39f235": "Bară de instrumente",
+ "4be1d184": "Lista de fișiere",
+ "c70d2cd3": "Rânduri mai subțiri în bara laterală: mai multe locuri se văd fără derulare",
+ "d2dad715": "Filele ajung până în partea de sus a ecranului când fereastra este maximizată",
+ "ccc1f993": "Mutați cursorul până la marginea de sus a ecranului și faceți clic pe o filă. Dezactivat, banda de deasupra filelor rămâne pentru a trage fereastra."
 }

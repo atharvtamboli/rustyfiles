@@ -2469,5 +2469,16 @@
  "7e55fbf3": "Windows melaporkan ini sebagai disk berputar: menyalin beberapa file sekaligus membuat kepalanya berpindah-pindah di antara file dan dapat memperlambat penyalinan secara signifikan.",
  "ff28e1db": "Windows melaporkan ini sebagai SSD tanpa DRAM: pada penyalinan besar, kecepatannya dapat turun setelah cache disk penuh.",
  "c681d9b3": "Windows tidak melaporkan ini sebagai disk berputar: file disalin satu per satu, dan penyalinan menjadi lebih lambat daripada yang diperlukan.",
- "e62dacfe": "Windows melaporkan drive ini sebagai jenis lain; penyalinan diatur sesuai jenis yang Anda pilih."
+ "e62dacfe": "Windows melaporkan drive ini sebagai jenis lain; penyalinan diatur sesuai jenis yang Anda pilih.",
+ "7bd35446": "Ketik @nama di bilah alamat untuk membuka folder. Untuk menambahkannya, klik kanan folder sambil menahan Shift lalu pilih \"Tambah alias…\" (atau aktifkan Pengaturan › Umum › Selalu tampilkan setiap perintah di menu klik kanan).",
+ "22203b5e": "Ukuran teks bilah sisi",
+ "3a64fe4d": "Ukuran teks bilah sisi saja; bagian jendela lainnya tetap seperti semula",
+ "845aa8fc": "Sama seperti jendela",
+ "4480b4fe": "Bilah sisi ringkas",
+ "74962df3": "Tab",
+ "4a39f235": "Bilah alat",
+ "4be1d184": "Daftar file",
+ "c70d2cd3": "Baris bilah sisi lebih rapat: lebih banyak lokasi tampil tanpa digulir",
+ "d2dad715": "Tab mencapai bagian atas layar saat jendela dimaksimalkan",
+ "ccc1f993": "Arahkan penunjuk ke bagian paling atas layar lalu klik tab. Jika nonaktif, jalur di atas tab tetap tersedia untuk menyeret jendela."
 }

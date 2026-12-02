@@ -2469,5 +2469,16 @@
  "7e55fbf3": "Windows melaporkan ini sebagai cakera berputar: menyalin beberapa fail serentak menyebabkan kepalanya melompat antara fail dan boleh memperlahankan salinan dengan ketara.",
  "ff28e1db": "Windows melaporkan ini sebagai SSD tanpa DRAM: dalam salinan besar, kelajuan boleh menurun apabila cache cakera penuh.",
  "c681d9b3": "Windows tidak melaporkan ini sebagai cakera berputar: fail disalin satu demi satu, dan salinan menjadi lebih perlahan daripada yang sepatutnya.",
- "e62dacfe": "Windows melaporkan pemacu ini sebagai jenis lain; penyalinan disediakan mengikut jenis yang anda pilih."
+ "e62dacfe": "Windows melaporkan pemacu ini sebagai jenis lain; penyalinan disediakan mengikut jenis yang anda pilih.",
+ "7bd35446": "Taip @nama dalam bar alamat untuk pergi ke folder. Untuk menambah pintasan, klik kanan folder sambil menahan Shift dan pilih \"Tambah alias…\" (atau hidupkan Tetapan › Umum › Sentiasa setiap perintah dalam menu klik kanan).",
+ "22203b5e": "Saiz teks bar sisi",
+ "3a64fe4d": "Saiz teks bar sisi sahaja; bahagian tetingkap yang lain kekal seperti sedia ada",
+ "845aa8fc": "Sama seperti tetingkap",
+ "4480b4fe": "Bar sisi padat",
+ "74962df3": "Tab",
+ "4a39f235": "Bar alat",
+ "4be1d184": "Senarai fail",
+ "c70d2cd3": "Baris bar sisi lebih nipis: lebih banyak lokasi kelihatan tanpa tatal",
+ "d2dad715": "Tab sampai ke bahagian atas skrin apabila tetingkap dimaksimumkan",
+ "ccc1f993": "Gerakkan penunjuk ke bahagian paling atas skrin dan klik tab. Jika dimatikan, jalur di atas tab kekal untuk menyeret tetingkap."
 }

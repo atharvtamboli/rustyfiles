@@ -2469,5 +2469,16 @@
  "7e55fbf3": "Windows báo cáo đây là ổ quay: sao chép nhiều tệp cùng lúc khiến đầu đọc phải nhảy qua lại giữa chúng và có thể làm việc sao chép chậm đi nhiều.",
  "ff28e1db": "Windows báo cáo đây là SSD không DRAM: khi sao chép lượng lớn, tốc độ có thể giảm khi bộ nhớ đệm của ổ đã đầy.",
  "c681d9b3": "Windows không báo cáo đây là ổ quay: các tệp được sao chép từng cái một, nên việc sao chép chậm hơn mức cần thiết.",
- "e62dacfe": "Windows báo cáo ổ này thuộc loại khác; việc sao chép được thiết lập theo loại bạn đã chọn."
+ "e62dacfe": "Windows báo cáo ổ này thuộc loại khác; việc sao chép được thiết lập theo loại bạn đã chọn.",
+ "7bd35446": "Nhập @tên vào thanh địa chỉ để đi tới một thư mục. Để thêm, giữ Shift rồi bấm chuột phải vào thư mục và chọn \"Thêm bí danh…\" (hoặc bật Cài đặt › Chung › Luôn hiện mọi lệnh trong menu chuột phải).",
+ "22203b5e": "Cỡ chữ thanh bên",
+ "3a64fe4d": "Chỉ đổi cỡ chữ của thanh bên; phần còn lại của cửa sổ giữ nguyên",
+ "845aa8fc": "Giống cửa sổ",
+ "4480b4fe": "Thanh bên gọn",
+ "74962df3": "Thẻ",
+ "4a39f235": "Thanh công cụ",
+ "4be1d184": "Danh sách tệp",
+ "c70d2cd3": "Dòng thanh bên mỏng hơn: hiện được nhiều vị trí hơn mà không cần cuộn",
+ "d2dad715": "Thẻ chạm tới mép trên màn hình khi cửa sổ được phóng to",
+ "ccc1f993": "Đưa con trỏ lên sát mép trên cùng màn hình rồi bấm một thẻ. Khi tắt, dải phía trên các thẻ vẫn dùng để kéo cửa sổ."
 }

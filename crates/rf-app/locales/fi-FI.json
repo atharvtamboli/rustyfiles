@@ -2469,5 +2469,16 @@
  "7e55fbf3": "Windows ilmoittaa tämän pyörivänä levynä: useiden tiedostojen samanaikainen kopiointi saa pään hyppimään tiedostojen välillä ja voi hidastaa kopiointia huomattavasti.",
  "ff28e1db": "Windows ilmoittaa tämän DRAM-less SSD -levynä: suurissa kopioinneissa nopeus voi laskea, kun levyn välimuisti täyttyy.",
  "c681d9b3": "Windows ei ilmoita tätä pyörivänä levynä: tiedostot kopioidaan yksi kerrallaan, ja kopiointi on hitaampi kuin tarpeen.",
- "e62dacfe": "Windows ilmoittaa tämän aseman muuna tyyppinä; kopiointi on määritetty valitsemasi tyypin mukaan."
+ "e62dacfe": "Windows ilmoittaa tämän aseman muuna tyyppinä; kopiointi on määritetty valitsemasi tyypin mukaan.",
+ "7bd35446": "Siirry kansioon kirjoittamalla osoitepalkkiin @nimi. Lisätäksesi aliaksen pidä Shift-näppäintä painettuna, napsauta kansiota hiiren oikealla painikkeella ja valitse \"Lisää alias…\" (tai ota käyttöön Asetukset › Yleiset › Näytä aina kaikki komennot pikavalikossa).",
+ "22203b5e": "Sivupalkin tekstin koko",
+ "3a64fe4d": "Koskee vain sivupalkin tekstiä; muu ikkuna pysyy ennallaan",
+ "845aa8fc": "Sama kuin ikkuna",
+ "4480b4fe": "Tiivis sivupalkki",
+ "74962df3": "Välilehdet",
+ "4a39f235": "Työkalupalkki",
+ "4be1d184": "Tiedostoluettelo",
+ "c70d2cd3": "Ohuemmat rivit sivupalkissa: useampi paikka näkyy ilman vierittämistä",
+ "d2dad715": "Välilehdet ulottuvat näytön yläreunaan, kun ikkuna on suurennettu",
+ "ccc1f993": "Vie osoitin näytön ylimpään reunaan ja napsauta välilehteä. Kun tämä on pois päältä, välilehtien yläpuolella oleva nauha jää ikkunan siirtämistä varten."
 }

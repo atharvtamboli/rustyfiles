@@ -2469,5 +2469,16 @@
  "7e55fbf3": "Windows traktuje ten dysk jako dysk twardy: kopiowanie kilku plików naraz powoduje skakanie głowicy między nimi i może znacznie spowolnić kopiowanie.",
  "ff28e1db": "Windows traktuje ten dysk jako SSD bez DRAM: przy dużych kopiowaniach prędkość może spaść, gdy pamięć podręczna dysku się zapełni.",
  "c681d9b3": "Windows nie traktuje tego dysku jako dysku twardego: pliki są kopiowane jeden po drugim, przez co kopiowanie trwa dłużej, niż musi.",
- "e62dacfe": "Windows zgłasza ten dysk jako inny rodzaj; kopiowanie jest ustawione zgodnie z rodzajem, który wybrałeś."
+ "e62dacfe": "Windows zgłasza ten dysk jako inny rodzaj; kopiowanie jest ustawione zgodnie z rodzajem, który wybrałeś.",
+ "7bd35446": "Wpisz @nazwa w pasku adresu, aby przejść do folderu. Aby dodać alias, kliknij folder prawym przyciskiem myszy, przytrzymując Shift, i wybierz „Dodaj alias…” (lub włącz w Ustawienia › Ogólne › Zawsze wszystkie polecenia w menu kontekstowym).",
+ "22203b5e": "Rozmiar tekstu panelu bocznego",
+ "3a64fe4d": "Dotyczy tylko tekstu w panelu bocznym; reszta okna pozostaje bez zmian",
+ "845aa8fc": "Jak okno",
+ "4480b4fe": "Kompaktowy panel boczny",
+ "74962df3": "Karty",
+ "4a39f235": "Pasek narzędzi",
+ "4be1d184": "Lista plików",
+ "c70d2cd3": "Węższe wiersze panelu bocznego: więcej miejsc mieści się bez przewijania",
+ "d2dad715": "Karty sięgają górnej krawędzi ekranu, gdy okno jest zmaksymalizowane",
+ "ccc1f993": "Przesuń wskaźnik na samą górę ekranu i kliknij kartę. Gdy wyłączone, pasek nad kartami pozostaje do chwytania okna."
 }

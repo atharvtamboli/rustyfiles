@@ -2469,5 +2469,16 @@
  "7e55fbf3": "Windows e raporton këtë si disk rrotullues: kopjimi i disa skedarëve njëkohësisht e bën kokën e diskut të kërcejë midis tyre dhe mund ta ngadalësojë shumë kopjimin.",
  "ff28e1db": "Windows e raporton këtë si SSD pa DRAM: në kopjimet e mëdha shpejtësia mund të bjerë kur mbushet memoria e përkohshme e diskut.",
  "c681d9b3": "Windows nuk e raporton këtë si disk rrotullues: skedarët kopjohen një nga një dhe kopjimi është më i ngadaltë se sa duhet.",
- "e62dacfe": "Windows e raporton këtë disk si lloj tjetër; kopjimi është rregulluar sipas llojit që keni zgjedhur."
+ "e62dacfe": "Windows e raporton këtë disk si lloj tjetër; kopjimi është rregulluar sipas llojit që keni zgjedhur.",
+ "7bd35446": "Shkruaj @emri në shiritin e adresës për të hyrë te një dosje. Për ta shtuar një, kliko me butonin e djathtë mbi një dosje me Shift të mbajtur dhe zgjidh \"Shto alias…\" (ose aktivizo te Cilësimet › Përgjithshme › Shfaq gjithmonë çdo komandë te menuja e klikimit me butonin e djathtë)",
+ "22203b5e": "Madhësia e tekstit të panelit anësor",
+ "3a64fe4d": "Madhësia e tekstit vetëm të panelit anësor; pjesa tjetër e dritares mbetet si është",
+ "845aa8fc": "Njëjtë si dritarja",
+ "4480b4fe": "Paneli anësor kompakt",
+ "74962df3": "Skedat",
+ "4a39f235": "Shiriti i veglave",
+ "4be1d184": "Lista e skedarëve",
+ "c70d2cd3": "Rreshta më të hollë të panelit anësor: më shumë vende shfaqen pa lëvizur",
+ "d2dad715": "Skedat arrijnë në krye të ekranit kur dritarja është e maksimizuar",
+ "ccc1f993": "Çoje treguesin deri në krye të ekranit dhe kliko një skedë. Joaktiv, shiriti mbi skedat mbetet për të tërhequr dritaren."
 }

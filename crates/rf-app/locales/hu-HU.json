@@ -2469,5 +2469,16 @@
  "7e55fbf3": "A Windows forgó lemezként jelzi: ha egyszerre több fájlt másolunk, a fej ide-oda ugrál közöttük, és a másolás jelentősen lelassulhat.",
  "ff28e1db": "A Windows DRAM nélküli SSD-ként jelzi: nagy másolásoknál a sebesség csökkenhet, amint a meghajtó gyorsítótára megtelik.",
  "c681d9b3": "A Windows nem forgó lemezként jelzi: a fájlokat egyesével másolja, ezért a másolás lassabb, mint szükséges lenne.",
- "e62dacfe": "A Windows más típusként jelzi ezt a meghajtót; a másolás a kiválasztott típusra van beállítva."
+ "e62dacfe": "A Windows más típusként jelzi ezt a meghajtót; a másolás a kiválasztott típusra van beállítva.",
+ "7bd35446": "Egy mappa megnyitásához írja be a @nevet a címsorba. Új alias hozzáadásához tartsa lenyomva a Shift billentyűt, kattintson a jobb gombbal egy mappára, és válassza az „Alias hozzáadása…” parancsot (vagy kapcsolja be a Beállítások › Általános › Minden parancs megjelenítése a helyi menüben lehetőséget).",
+ "22203b5e": "Oldalsáv szövegmérete",
+ "3a64fe4d": "Csak az oldalsáv szövegének mérete; az ablak többi része változatlan marad",
+ "845aa8fc": "Mint az ablaké",
+ "4480b4fe": "Kompakt oldalsáv",
+ "74962df3": "Lapok",
+ "4a39f235": "Eszköztár",
+ "4be1d184": "Fájllista",
+ "c70d2cd3": "Vékonyabb sorok az oldalsávon: több hely látszik görgetés nélkül",
+ "d2dad715": "Teljes képernyős ablaknál a lapok a képernyő tetejéig érnek",
+ "ccc1f993": "Vigye az egérmutatót a képernyő legtetejére, és kattintson egy lapra. Kikapcsolva a lapok feletti sáv marad az ablak húzásához."
 }

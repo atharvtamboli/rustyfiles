@@ -2469,5 +2469,16 @@
  "7e55fbf3": "Windows angiver denne som en harddisk: Hvis flere filer kopieres samtidig, flytter diskens læsehoved sig mellem dem, og kopieringen kan blive meget langsommere.",
  "ff28e1db": "Windows angiver denne som en SSD uden DRAM: ved store kopieringer kan hastigheden falde, når diskens cache er fyldt.",
  "c681d9b3": "Windows angiver ikke denne som en harddisk: filer kopieres én ad gangen, og kopieringen er langsommere, end den behøver at være.",
- "e62dacfe": "Windows angiver dette drev som en anden type; kopieringen er indstillet til den type, du valgte."
+ "e62dacfe": "Windows angiver dette drev som en anden type; kopieringen er indstillet til den type, du valgte.",
+ "7bd35446": "Skriv @navn i adresselinjen for at gå til en mappe. Hvis du vil tilføje en, skal du holde Shift nede, højreklikke på en mappe og vælge \"Tilføj alias…\" (eller slå Indstillinger › Generelt › Vis altid alle kommandoer i genvejsmenuen til).",
+ "22203b5e": "Tekststørrelse i sidepanelet",
+ "3a64fe4d": "Kun størrelsen på teksten i sidepanelet; resten af vinduet forbliver uændret",
+ "845aa8fc": "Samme som vinduet",
+ "4480b4fe": "Kompakt sidepanel",
+ "74962df3": "Faner",
+ "4a39f235": "Værktøjslinje",
+ "4be1d184": "Filliste",
+ "c70d2cd3": "Tyndere rækker i sidepanelet: flere steder vises uden at rulle",
+ "d2dad715": "Faner når til toppen af skærmen, når vinduet er maksimeret",
+ "ccc1f993": "Flyt musemarkøren helt op til toppen af skærmen, og klik på en fane. Slået fra bliver båndet over fanerne, så du kan tage fat i vinduet."
 }
