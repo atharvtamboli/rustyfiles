@@ -223,6 +223,10 @@ impl HideWorld for RealWorld {
         Ok(())
     }
 
+    fn repair_maximized(&mut self, work: [i32; 4]) {
+        crate::workfit::repair_maximized(work);
+    }
+
     fn load_state(&mut self) -> ShellStateFile {
         ShellStateFile::load(&self.state_path())
     }
