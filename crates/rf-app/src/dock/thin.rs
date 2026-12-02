@@ -40,7 +40,6 @@ use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::*;
 use rf_win::dock::hover::Slot;
-use rf_win::dock::layout::MIDDLE_HEIGHT;
 use rf_win::dock::magnify::{Frame, Presence};
 use rf_win::dock::thin::{Model, Squeeze, Zone};
 use rf_win::dock::zoomwatch::{self, ZoomWatch};
@@ -474,8 +473,8 @@ fn next_poll(near: bool) -> u64 {
 
 /// Something of the MIDDLE island is open: an app's menu, a hover preview, the island's own right-click menu. The panels of the side
 /// islands (the hidden tray icons, the control centre, the calendar, Start...) do not count: they grow out of their own island, and the
-/// thin middle island grew back to full size whenever one of them opened over a full-screen window (the user, 2026-11-29: the dock
-/// should not grow when the tray opens; that request was first read as the right island not growing).
+/// thin middle island grew back to full size whenever one of them opened over a full-screen window (the dock
+/// should not grow when the tray opens).
 fn open_anything(cx: &App) -> bool {
     super::app_menu::is_open(cx) || super::island_menu::is_open_on(host::Kind::Middle, cx) || super::hover_preview::is_shown(cx)
 }

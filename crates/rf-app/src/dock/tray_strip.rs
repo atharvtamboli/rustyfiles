@@ -947,7 +947,7 @@ fn finish_click(ps: &PressState, cursor: (i32, i32), cx: &mut App) {
     let kind = ts::pointer_click(ps.press.button, ps.press.count);
     deliver(icon, kind, cursor, cx);
     // What was chosen in the panel puts the panel away. A right click is not a choice yet: it asks the program for its menu, and the
-    // panel stays up while that menu is (the user: "bir ikona sağ tıklayınca ikon tepsisi kapanıyor").
+    // panel stays up while that menu is.
     if matches!(ps.source, Source::Overflow(_)) {
         if ts::asks_for_menu(kind) {
             super::panel::hold_for_menu(cx);

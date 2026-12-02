@@ -9,6 +9,7 @@ mod cut_marks;
 pub mod bench;
 mod fast_start;
 mod bench_view;
+mod brand;
 mod settings_transfer;
 mod donate;
 mod ferry;
@@ -18,7 +19,9 @@ mod hyperdownload;
 mod hd_history;
 mod downloads_view;
 mod archive_view;
+mod bookmarks;
 mod bulk_rename;
+mod calc;
 mod command_palette;
 mod conflict_dialog;
 mod ctx_menu;
@@ -517,8 +520,7 @@ const AFTER_EXIT_ENV: &str = "RUSTYFILES_AFTER_EXIT";
 
 /// Restarts rustyfiles: DirectLook and the dock are asked to stop, a new rustyfiles is started that waits for this one to end, and
 /// this one quits the usual way (settings and session written). The new one opens its last session and brings the dock and
-/// DirectLook back as the settings say. WHY (the owner, 2026-11-17, after a morning where the dock came up empty: "bir de bir
-/// kısayol ekleyelim. rustyfiles'ı restart etsin"): there was no way to start everything afresh short of ending the processes by
+/// DirectLook back as the settings say. WHY (after a morning where the dock came up empty): there was no way to start everything afresh short of ending the processes by
 /// hand. Ctrl+Alt+Shift+R and the command palette.
 pub(crate) fn restart(cx: &mut App) {
     let Ok(me) = std::env::current_exe() else { return };
@@ -945,6 +947,8 @@ pub fn main() {
         start_mark("app running");
         gpui_kit::init(cx);
         ui_stall::start(cx);
+        // (always on and cheap: a line in the log when the window stops answering for a second or more, issue 748)
+        rf_win::ui_watch::start(if dock { "dock" } else { "file manager" });
         cx.set_global(settings::Settings::load());
         start_mark("settings loaded");
         // (an update may have written the shortcuts again: the chosen icon goes back on them)

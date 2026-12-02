@@ -289,7 +289,7 @@ impl Follower {
 /// WHY IT DOES NOT FOLLOW THE WINDOWS. It did until 2026-11-13: the full band, and the thin one while a maximised window was there.
 /// But a window is maximised INTO the work area of that moment. With the full band in force it stopped at the full band's edge; the
 /// dock went thin, the band followed, and the window had to be moved a second time into the room the dock had given up. The user saw
-/// a gap under the window that closed a moment later ("böyle boşluk oluyor sonra kapanıyor ... 2 adımda kapanıyor"). No wait is short
+/// a gap under the window that closed a moment later. No wait is short
 /// enough for that: the first size is the system's and it is there before any event about it. With the thin band in force beforehand
 /// the window arrives where it stays, and nothing is moved afterwards: not that window, not the other maximised ones, not the
 /// desktop's icons.

@@ -139,8 +139,7 @@ pub struct MiddleIsland {
     /// goes up, so the icon that was pressed is still under the pointer when the press ends and the click is not lost to the bell
     /// moving the icons about (a click is a press and a release on the same icon).
     frozen: Option<(f32, f32)>,
-    /// The icon a button is down on: it is drawn a little smaller and dimmer until the button is up, so a press can be seen (a user's
-    /// report: "tıkladım mı tıklamadım mı anlayamıyorum").
+    /// The icon a button is down on: it is drawn a little smaller and dimmer until the button is up, so a press can be seen.
     pressed_ix: Option<usize>,
     /// A refresh is running; a change that arrives meanwhile makes it run once more.
     refreshing: bool,
@@ -1013,8 +1012,7 @@ impl MiddleIsland {
             return true;
         }
         let now = self.now_ms();
-        // the magnification follows the icon in the hand as it follows the pointer (the owner: "docktaki ikonlarıda drag drop ile
-        // yerlerini değiştirirken olsun büyüme"); it was held where the button went down
+        // the magnification follows the icon in the hand as it follows the pointer; it was held where the button went down
         let bx = (f32::from(ev.position.x) - host::insets_on(self.mon, Kind::Middle, cx).margins[0]) / k;
         let bell_moved = self.pointer_x.is_none_or(|old| (old - bx).abs() > 0.25);
         self.pointer_x = Some(bx);
@@ -1513,8 +1511,7 @@ impl Render for MiddleIsland {
                         // files dragged from anywhere and let go on an app: the app opens them (issue 41); the icon takes the dock's
                         // quiet highlight while they are over it
                         .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_fill))
-                        // files held over a running app bring its window forward after a moment, to be let go there (the owner, trying
-                        // it: "videoyu telegrama sürükledim telegram hiç öne gelmedi")
+                        // files held over a running app bring its window forward after a moment, to be let go there
                         .on_drag_move::<ExternalPaths>(cx.listener(move |me, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
                             me.drag_over_icon(ix, ev.bounds.contains(&ev.event.position), cx)
                         }))
@@ -1586,8 +1583,7 @@ impl Render for MiddleIsland {
                             me.pointer_left(cx);
                         }
                     }))
-                    // files dragged over the dock: the icons grow under them as under the pointer (the owner: "sürükleme yaparken
-                    // büyüme animasyonu devam etsin")
+                    // files dragged over the dock: the icons grow under them as under the pointer
                     .on_drag_move::<ExternalPaths>(cx.listener(move |me, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
                         if !ev.bounds.contains(&ev.event.position) {
                             if std::mem::take(&mut me.drag_over) {

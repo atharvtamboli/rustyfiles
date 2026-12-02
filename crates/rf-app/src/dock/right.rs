@@ -97,7 +97,7 @@ const LANG_ROUND: Duration = Duration::from_secs(10);
 impl RightIsland {
     pub fn new(glass: Rc<RefCell<IslandGlass>>, mon: MonId, lines: ClockLines, content: Content, cx: &mut Context<Self>) -> Self {
         let reported = if mon.is_home() { plan::right_width(&lines) } else { plan::right_width_secondary(plan::clock_width(&lines), content.bell) };
-        // The island's own safe-removal button (the user asked for it and for Windows Security beside the network and volume
+        // The island's own safe-removal button (and Windows Security, beside the network and volume
         // symbols, as ours and not as Windows' notification icons, which reach a taskbar that is not Explorer's only by luck). It is
         // there while a removable drive holds a volume and opens OUR panel with the drives (`eject_view.rs`). The drives are read
         // every few seconds on a worker thread, and the island is drawn again only when they changed.
