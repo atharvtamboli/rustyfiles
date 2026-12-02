@@ -2084,6 +2084,12 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     super::parts_status::start(cx);
     // the parts that depend on who owns the shell window (see shell::live)
     crate::shell::live::start(cx);
+    // Tell the shell guard the desktop is usable after the setup job.
+    on_message_loop(cx, || match rf_win::shellhost::ready::signal_if_asked() {
+        Ok(true) => log::info!("shell: the guard was told the desktop is ready"),
+        Ok(false) => {}
+        Err(e) => log::warn!("shell: the guard could not be told the desktop is ready: {e}"),
+    });
     // the other monitors' docks (nothing at all with the switch off and no secondary dock: no list of monitors is even read)
     sync_docks(cx);
 

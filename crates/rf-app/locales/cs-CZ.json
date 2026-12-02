@@ -2469,5 +2469,16 @@
  "7e55fbf3": "Windows tento disk hlásí jako rotační: kopírování více souborů najednou způsobí, že se hlava disku pohybuje mezi nimi, a kopírování může být výrazně pomalejší.",
  "ff28e1db": "Windows tento disk hlásí jako SSD bez DRAM: při velkém kopírování může rychlost klesnout, jakmile se naplní mezipaměť disku.",
  "c681d9b3": "Windows tento disk nehlásí jako rotační: soubory se kopírují jeden po druhém a kopírování je pomalejší, než by mohlo být.",
- "e62dacfe": "Windows tento disk hlásí jako jiný typ; kopírování je nastaveno podle typu, který jste zvolili."
+ "e62dacfe": "Windows tento disk hlásí jako jiný typ; kopírování je nastaveno podle typu, který jste zvolili.",
+ "7bd35446": "Do adresního řádku zadejte @název a přejdete do složky. Chcete-li ji přidat, klikněte pravým tlačítkem na složku se stisknutým Shiftem a zvolte „Přidat alias…“ (nebo zapněte Nastavení › Obecné › Vždy zobrazovat každý příkaz v nabídce pravého tlačítka).",
+ "22203b5e": "Velikost textu postranního panelu",
+ "3a64fe4d": "Mění pouze velikost textu postranního panelu; zbytek okna zůstane beze změny",
+ "845aa8fc": "Stejná jako okno",
+ "4480b4fe": "Kompaktní postranní panel",
+ "74962df3": "Karty",
+ "4a39f235": "Panel nástrojů",
+ "4be1d184": "Seznam souborů",
+ "c70d2cd3": "Užší řádky postranního panelu: více míst se zobrazí bez posouvání",
+ "d2dad715": "Karty sahají až k hornímu okraji obrazovky, když je okno maximalizované",
+ "ccc1f993": "Přesuňte ukazatel na úplný horní okraj obrazovky a klikněte na kartu. Je-li vypnuto, pruh nad kartami zůstane k uchopení okna."
 }

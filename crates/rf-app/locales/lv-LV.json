@@ -2469,5 +2469,16 @@
  "7e55fbf3": "Windows šo disku uzskata par cieto disku: vienlaikus kopējot vairākus failus, galviņa starp tiem pārlec, un kopēšana var ievērojami palēnināties.",
  "ff28e1db": "Windows šo disku uzskata par SSD bez DRAM: lielu kopēšanu ātrums var samazināties, kad diska kešatmiņa ir pilna.",
  "c681d9b3": "Windows šo disku neuzskata par cieto disku: failus kopē pa vienam, un kopēšana ir lēnāka, nekā vajadzētu.",
- "e62dacfe": "Windows šo disku uzskata par citu veidu; kopēšana ir iestatīta atbilstoši veidam, ko izvēlējāties."
+ "e62dacfe": "Windows šo disku uzskata par citu veidu; kopēšana ir iestatīta atbilstoši veidam, ko izvēlējāties.",
+ "7bd35446": "Adreses joslā ierakstiet @nosaukums, lai pārietu uz mapi. Lai pievienotu, turiet nospiestu Shift, ar peles labo pogu noklikšķiniet uz mapes un izvēlieties „Pievienot aizstājvārdu…“ (vai ieslēdziet Iestatījumi › Vispārīgi › Vienmēr visas komandas peles labās pogas izvēlnē).",
+ "22203b5e": "Sānjoslas teksta izmērs",
+ "3a64fe4d": "Tikai sānjoslas teksta izmērs; pārējais logs paliek nemainīgs",
+ "845aa8fc": "Tāds pats kā logam",
+ "4480b4fe": "Kompakta sānjosla",
+ "74962df3": "Cilnes",
+ "4a39f235": "Rīkjosla",
+ "4be1d184": "Failu saraksts",
+ "c70d2cd3": "Šaurākas sānjoslas rindas: vairāk vietu redzams bez ritināšanas",
+ "d2dad715": "Cilnes sniedzas līdz ekrāna augšmalai, kad logs ir maksimizēts",
+ "ccc1f993": "Pārvietojiet rādītāju līdz pašai ekrāna augšmalai un noklikšķiniet uz cilnes. Ja izslēgts, josla virs cilnēm paliek loga satveršanai."
 }
