@@ -45,7 +45,11 @@ jobs:
           }
           if (!(Test-Path $exe)) { throw "Missing $exe" }
           $env:RUST_LOG = 'info'
-          $app = Start-Process -FilePath $exe -ArgumentList '--dock' -PassThru -RedirectStandardError "$pwd\stderr.log"
+          # A multi-instance test process is ineligible to start the Dock. Exercise the
+          # primary process only inside this disposable VM with a separate config.
+          if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Requires hosted desktop' }
+          Remove-Item Env:RUSTYFILES_MULTI_INSTANCE
+          $app = Start-Process -FilePath $exe -ArgumentList "$pwd\documents" -PassThru -RedirectStandardError "$pwd\stderr.log"
           Start-Sleep -Seconds 15
           Get-Process rustyfiles | Format-List Id,MainWindowTitle,Responding | Out-String | Write-Host
           if ($app.HasExited) { Write-Host "Dock exit $($app.ExitCode)" }
@@ -95,6 +99,40 @@ jobs:
           Toggle $form
           if (!$form.Bounds.Equals($original)) { throw 'Packaged restore failed' }
           $form.Dispose()
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public class NativeDocument {
+              [StructLayout(LayoutKind.Sequential)]
+              public struct Rect { public int left,top,right,bottom; }
+              [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect rect);
+              [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+          }
+          '@
+          $doc = Start-Process -FilePath "$env:windir\system32\notepad.exe" -PassThru
+          Pump 2
+          $doc.Refresh()
+          $h = $doc.MainWindowHandle
+          if ($h -eq 0) { throw 'Missing Notepad fixture' }
+          function BoundsOf($handle) {
+            $r = New-Object NativeDocument+Rect
+            if (![NativeDocument]::GetWindowRect($handle,[ref]$r)) { throw 'Window gone' }
+            return "$($r.left),$($r.top),$($r.right-$r.left),$($r.bottom-$r.top)"
+          }
+          $start = BoundsOf $h
+          foreach ($i in 1,2) {
+            [void][NativeDocument]::SetForegroundWindow($h)
+            Pump 1
+            if ([Fixture]::GetForegroundWindow() -ne $h) { throw 'Notepad missing focus' }
+            foreach ($k in 17,18,70) { [Fixture]::keybd_event($k,0,0,[UIntPtr]::Zero) }
+            foreach ($k in 70,18,17) { [Fixture]::keybd_event($k,0,2,[UIntPtr]::Zero) }
+            Pump 2
+            $now = BoundsOf $h
+            Write-Host "Notepad $start -> $now"
+            if ($i -eq 1 -and $now -eq $start) { throw 'Notepad activation' }
+            if ($i -eq 2 -and $now -ne $start) { throw 'Notepad restore' }
+          }
+          [void]$doc.CloseMainWindow()
           Write-Host 'Verified packaged HyperFloat activation and restoration'
       - uses: actions/upload-artifact@v4
         if: always()
