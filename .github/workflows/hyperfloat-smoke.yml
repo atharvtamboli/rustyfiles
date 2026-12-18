@@ -1,0 +1,41 @@
+name: HyperFloat isolated desktop
+on:
+  push:
+    branches: [feature/hyperfloat-v2]
+    paths:
+      - 'crates/rf-win/src/dock/hyperfloat/**'
+      - 'crates/rf-win/examples/hyperfloat_probe.rs'
+      - '.github/workflows/hyperfloat-smoke.yml'
+      - 'scripts/hyperfloat-smoke.ps1'
+permissions:
+  contents: read
+jobs:
+  desktop:
+    if: github.repository == 'atharvtamboli/rustyfiles'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      RUSTYFILES_CONFIG_DIR: ${{ github.workspace }}\fixture-settings
+      RUSTYFILES_MULTI_INSTANCE: '1'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'false'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: float-smoke
+      - run: cargo test --locked -p rf-win --lib dock::hyperfloat
+      - run: cargo build --locked -p rf-win --example hyperfloat_probe
+      - shell: powershell
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/hyperfloat-smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hyperfloat-evidence
+          path: evidence/
+          if-no-files-found: warn

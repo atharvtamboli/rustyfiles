@@ -1,0 +1,29 @@
+//! For the isolated Windows smoke test only. Accepts explicit fixture handles.
+use rf_win::dock::{hyperfloat::{Edge, HyperFloat, Labels, Options, shortcut_failed}, winops::WinRef};
+use std::{io::{self, BufRead}, time::Duration};
+
+fn main() {
+    let windows: Vec<_> = std::env::args().skip(1)
+        .map(|arg| WinRef::of(arg.parse().unwrap()).expect("fixture window")).collect();
+    assert_eq!(windows.len(), 5);
+    let opts = Options {
+        hover: true, retract: false, hover_delay: Duration::from_millis(200),
+        retract_delay: Duration::from_millis(800), animation: Duration::from_millis(260),
+        size: 40, bubble_size: 52, edge: Edge::Right, bar: true, pin: false, magnet: true,
+        stack: true, remember: true, opacity: 100, inactive: 95, width: 30, height: 45,
+        exclude: String::new(), shortcut: "Ctrl+Alt+F".into(), yield_fullscreen: true,
+    };
+    let host = HyperFloat::start(opts, Labels {
+        title: "HyperFloat", expand: "Open", tuck: "Tuck", pin: "Pin", unpin: "Unpin",
+        opposite: "Move", restore: "Restore",
+    }).unwrap();
+    for window in windows { host.open(window); }
+    for line in io::stdin().lock().lines() {
+        match line.unwrap().as_str() {
+            "disable" => host.configure(None),
+            "status" => println!("shortcut_failed={}", shortcut_failed()),
+            _ => break,
+        }
+    }
+    host.stop();
+}
