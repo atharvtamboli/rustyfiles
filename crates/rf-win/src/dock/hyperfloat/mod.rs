@@ -32,6 +32,15 @@ const MOVED: u32 = WM_APP + 2;
 const TICK: usize = 1;
 const FRAME: usize = 2;
 const HOTKEY: i32 = 1;
+static KEY_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn shortcut_failed() -> bool { KEY_FAILED.load(Ordering::Relaxed) }
+
+pub fn parse_shortcut(keys: &str) -> Option<(windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS, u32)> {
+    // The shared parser uses hyphens, while HyperFloat displays Ctrl+Alt+F.
+    crate::hotkey::parse(&keys.split('+').map(str::trim).collect::<Vec<_>>().join("-"))
+}
+
 const MARK: windows::core::PCWSTR = w!("rustyfiles.HyperFloat.Owner");
 const HOST: windows::core::PCWSTR = w!("rustyfiles.HyperFloat.Host");
 
@@ -45,6 +54,16 @@ pub struct Options {
     pub size: u8,
     pub bubble_size: i32,
     pub edge: Edge,
+    pub bar: bool,
+    pub pin: bool,
+    pub magnet: bool,
+    pub stack: bool,
+    pub remember: bool,
+    pub opacity: u8,
+    pub inactive: u8,
+    pub width: u8,
+    pub height: u8,
+    pub exclude: String,
     pub shortcut: String,
     pub yield_fullscreen: bool,
 }
@@ -204,7 +223,59 @@ impl Original {
     }
 }
 
+fn executable(pid: u32) -> Option<String> {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT};
+    let mut buf = [0u16; 4096];
+    let mut len = buf.len() as u32;
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let result = QueryFullProcessImageNameW(process, PROCESS_NAME_FORMAT(0), windows::core::PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = windows::Win32::Foundation::CloseHandle(process);
+        result.ok()?;
+    }
+    Some(String::from_utf16_lossy(&buf[..len as usize]).to_lowercase())
+}
+
+// Never replace a layered application's own alpha, color key or per-pixel composition.
+#[derive(Default)]
+struct Tint {
+    alpha: Option<u8>,
+    unsupported: bool,
+}
+
+impl Tint {
+    fn apply(&mut self, hwnd: HWND, percent: u8) {
+        let alpha = (u16::from(percent.clamp(40, 100)) * 255 / 100) as u8;
+        if self.unsupported || self.alpha.unwrap_or(255) == alpha { return; }
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let layer = WS_EX_LAYERED.0 as isize;
+            if self.alpha.is_none() {
+                if style & layer != 0 || style & WS_EX_NOREDIRECTIONBITMAP.0 as isize != 0 {
+                    self.unsupported = true;
+                    return;
+                }
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | layer);
+                if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & layer == 0 {
+                    self.unsupported = true;
+                    return;
+                }
+            }
+            if alpha == 255 || SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), alpha, LWA_ALPHA).is_err() {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & !layer);
+                self.alpha = None;
+                self.unsupported = alpha != 255;
+            } else {
+                self.alpha = Some(alpha);
+            }
+        }
+    }
+}
+
 struct Float {
+    app: Option<String>,
+    tint: Tint,
+    opacity: Option<u8>,
     window: WinRef,
     owner: HWND,
     original: Original,
@@ -229,9 +300,11 @@ impl Float {
         Win32.owner(self.window.hwnd) == Some(self.window.pid) && unsafe { GetPropW(self.hwnd(), MARK) }.0 == self.owner.0
     }
 
-    fn restore(&self, displays: &[MonitorInfo]) {
+    fn restore(&mut self, displays: &[MonitorInfo]) {
         if self.owned() {
-            self.original.restore(self.hwnd(), displays);
+            let hwnd = self.hwnd();
+            self.tint.apply(hwnd, 100);
+            self.original.restore(hwnd, displays);
             unsafe { let _ = RemovePropW(self.hwnd(), MARK); }
         }
     }
@@ -316,6 +389,7 @@ struct Worker {
     options: Option<Options>,
     labels: Labels,
     floats: Vec<Float>,
+    sizes: std::collections::HashMap<String, (i32, i32)>,
     displays: Vec<MonitorInfo>,
     refreshed: Instant,
     drag: Option<(HWND, i32, i32, bool)>,
@@ -329,19 +403,22 @@ impl Worker {
             return;
         }
         let shortcut = |o: &Option<Options>| o.as_ref().map(|p| p.shortcut.clone());
-        if shortcut(&options) != shortcut(&self.options) {
+        if shortcut(&options) != shortcut(&self.options) || shortcut_failed() {
+            KEY_FAILED.store(false, Ordering::Relaxed);
             unsafe { let _ = UnregisterHotKey(Some(self.host), HOTKEY); }
             if let Some(keys) = shortcut(&options).filter(|s| !s.trim().is_empty()) {
-                match crate::hotkey::parse(&keys) {
+                match parse_shortcut(&keys) {
                     Some((mods, key)) => {
                         if let Err(err) = unsafe { RegisterHotKey(Some(self.host), HOTKEY, mods | MOD_NOREPEAT, key) } {
+                            KEY_FAILED.store(true, Ordering::Relaxed);
                             log::warn!("HyperFloat: cannot register {keys}: {err}");
                         }
                     }
-                    None => log::warn!("HyperFloat: invalid keyboard shortcut {keys}"),
+                    None => KEY_FAILED.store(true, Ordering::Relaxed),
                 }
             }
         }
+        if !options.as_ref().is_some_and(|o| o.remember) { self.sizes.clear(); }
         self.options = options;
         if self.options.is_none() {
             self.restore_all();
@@ -388,7 +465,7 @@ impl Worker {
 
     fn restore_all(&mut self) {
         self.drag = None;
-        for f in self.floats.drain(..) {
+        for mut f in self.floats.drain(..) {
             f.restore(&self.displays);
         }
     }
@@ -420,18 +497,23 @@ impl Worker {
         {
             return false;
         }
+        let app = executable(window.pid);
+        if app.as_ref().is_some_and(|path| options.exclude.split(',').any(|name| {
+            let name = name.trim().to_lowercase();
+            let file = path.rsplit('\\').next().unwrap_or(path);
+            !name.is_empty() && (name == file || Some(name.as_str()) == file.strip_suffix(".exe"))
+        })) { return false; }
         let Some(original) = Original::read(hwnd, d) else { return false };
         // UIPI also rejects the property on elevated windows. Keeping the cookie on the HWND lets us
         // distinguish a recycled handle even when the replacement was created by the same process.
         if unsafe { SetPropW(hwnd, MARK, Some(HANDLE(self.host.0))) }.is_err() {
             return false;
         }
-        let source = if unsafe { IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() } {
-            original.normal_rect()
-        } else {
-            read_rect(hwnd).unwrap_or_else(|| original.normal_rect())
-        };
-        let pos = initial_rect(d.work, source, options.size, d.dpi);
+        let size = app.as_ref().and_then(|key| self.sizes.get(key)).copied()
+            .unwrap_or_else(|| placement::preset(options.size, options.width, options.height));
+        let occupied: Vec<_> = self.floats.iter().filter(|f| f.display == d.handle && f.motion != Motion::Collapsed)
+            .map(|f| read_rect(f.hwnd()).unwrap_or(f.floating)).collect();
+        let pos = initial_rect(d.work, size, d.dpi, &occupied);
         if unsafe { IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() } {
             // SW_SHOWNORMAL also leaves a maximize-to-restore placement in its normal state.
             unsafe { let _ = ShowWindowAsync(hwnd, SW_SHOWNORMAL); }
@@ -442,8 +524,9 @@ impl Worker {
             return false;
         }
         let f = Float {
+            app, tint: Tint::default(), opacity: None,
             window, owner: self.host, original, floating: pos, display: d.handle, edge: options.edge,
-            center: pos.top + pos.height() / 2, bubble: None, motion: Motion::Expanded, pinned: false,
+            center: pos.top + pos.height() / 2, bubble: None, motion: Motion::Expanded, pinned: options.pin,
             yielded: false, visited: false, must_leave: false, dwell: Dwell::default(), ignore_visibility_until: Instant::now() + Duration::from_millis(400),
         };
         self.floats.push(f);
@@ -506,10 +589,16 @@ impl Worker {
         let Some(d) = display_for(window, &self.displays) else { return };
         let Some(r) = read_rect(h(window)) else { return };
         let f = &mut self.floats[i];
+        if self.options.as_ref().is_some_and(|o| o.remember) && let Some(key) = &f.app
+            && (r.width(), r.height()) != (f.floating.width(), f.floating.height())
+        {
+            let scale = d.dpi.max(96) as i32;
+            self.sizes.insert(key.clone(), ((r.width() * 96 / scale).max(220), (r.height() * 96 / scale).max(330)));
+        }
         f.floating = r;
         let new_display = f.display != d.handle;
         f.display = d.handle;
-        let edge = snap_edge(r, d.work, d.dpi).filter(|_| !f.pinned);
+        let edge = snap_edge(r, d.work, d.dpi).filter(|_| !f.pinned && self.options.as_ref().is_some_and(|o| o.magnet));
         if (edge.is_some() || new_display) && !self.put_bubble(i, edge.unwrap_or(self.floats[i].edge), r.top + r.height() / 2) {
             self.floats.remove(i).restore(&self.displays);
             return;
@@ -613,6 +702,7 @@ impl Worker {
             if now >= f.ignore_visibility_until {
                 // The taskbar and the application's own caption buttons still work while it floats.
                 if unsafe { IsZoomed(hwnd).as_bool() } {
+                    f.tint.apply(hwnd, 100);
                     set_topmost(hwnd, f.original.topmost);
                     unsafe { let _ = RemovePropW(hwnd, MARK); }
                     self.floats.remove(i);
@@ -632,6 +722,9 @@ impl Worker {
                 set_z(hwnd, if yielded { HWND_BOTTOM } else { HWND_TOPMOST });
                 f.yielded = yielded;
             }
+            let active = belongs(front, hwnd);
+            let alpha = f.opacity.unwrap_or(options.opacity);
+            f.tint.apply(hwnd, if yielded || iconic { 100 } else if active { alpha } else { alpha.min(options.inactive) });
             let mut over_bubble = false;
             if let Some(b) = &mut f.bubble {
                 b.show(!yielded);
@@ -649,7 +742,7 @@ impl Worker {
                 Motion::Expanded => {
                     let over_window = belongs(hit, hwnd) || read_rect(hwnd).is_some_and(|r| r.contains(point.x, point.y));
                     f.visited |= over_window || over_bubble;
-                    let idle = !down && self.drag.is_none() && !over_bubble && !over_window && !guarded(hwnd, front);
+                    let idle = !active && !down && self.drag.is_none() && !over_bubble && !over_window && !guarded(hwnd, front);
                     if f.dwell.elapsed(options.retract && f.visited && !f.pinned && !yielded && idle, options.retract_delay, now) {
                         f.tuck(options, d, now, true);
                     }
@@ -666,7 +759,7 @@ impl Worker {
         let foreground = unsafe { GetForegroundWindow() };
         for f in self.floats.iter_mut().filter(|f| f.owned()) {
             if let Motion::Sliding { from, retract: true, interruptible: true, .. } = f.motion
-                && (belongs(hit, f.hwnd()) || guarded(f.hwnd(), foreground))
+                && (belongs(foreground, f.hwnd()) || belongs(hit, f.hwnd()) || guarded(f.hwnd(), foreground))
             {
                 // A click, a drag, or a keyboard/menu interaction during the slide takes precedence.
                 let _ = place(f.hwnd(), from, None);
@@ -741,7 +834,7 @@ fn run(ready: &AtomicIsize, rx: mpsc::Receiver<Command>, options: Options, label
     EVENT_HOST.with(|cell| cell.set(host.0 as isize));
     let hook = unsafe { SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, None, Some(move_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
     let mut worker = Worker {
-        host, options: None, labels, floats: Vec::new(), displays: Vec::new(), refreshed: Instant::now(), drag: None,
+        host, options: None, labels, floats: Vec::new(), sizes: Default::default(), displays: Vec::new(), refreshed: Instant::now(), drag: None,
         tick_armed: false, frame_armed: false,
     };
     worker.configure(Some(options));
@@ -787,6 +880,14 @@ fn run(ready: &AtomicIsize, rx: mpsc::Receiver<Command>, options: Options, label
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_accepts_the_shipped_default_and_legacy_syntax() {
+        let parsed = parse_shortcut("Ctrl+Alt+F").unwrap();
+        assert_eq!(parsed.1, 0x46);
+        assert_eq!(Some(parsed), parse_shortcut("ctrl-alt-f"));
+        assert!(parse_shortcut("F").is_none());
+    }
 
     #[test]
     fn original_maximized_placement_survives_and_is_relocated_if_its_monitor_is_gone() {

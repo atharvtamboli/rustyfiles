@@ -1051,6 +1051,26 @@ pub(crate) fn entries() -> Vec<Entry> {
         ),
         e("dock-hyperfloat", "dock_hyperfloat", HyperFloat, dock, L::Maximize2,
             t!("HyperFloat'u etkinleştir"), Some(t!("Çalışan bir uygulamayı Dock menüsünden veya kısayoldan yüzen pencereye dönüştürür.")), Control::Switch(|s| s.dock_hyperfloat, |s, v| s.dock_hyperfloat = v)),
+        e("dock-hyperfloat-bar", "dock_hyperfloat_bar", HyperFloat, dock, L::Maximize2,
+            t!("Pencere denetim şeridi"), None, Control::Switch(|s| s.dock_hyperfloat_bar, |s, v| s.dock_hyperfloat_bar = v)),
+        e("dock-hyperfloat-pin", "dock_hyperfloat_pin", HyperFloat, dock, L::Maximize2,
+            t!("Başlangıçta sabitle"), None, Control::Switch(|s| s.dock_hyperfloat_pin, |s, v| s.dock_hyperfloat_pin = v)),
+        e("dock-hyperfloat-magnet", "dock_hyperfloat_magnet", HyperFloat, dock, L::Maximize2,
+            t!("Manyetik kenarlar"), None, Control::Switch(|s| s.dock_hyperfloat_magnet, |s, v| s.dock_hyperfloat_magnet = v)),
+        e("dock-hyperfloat-stack", "dock_hyperfloat_stack", HyperFloat, dock, L::Maximize2,
+            t!("Kenar simgelerini sırala"), None, Control::Switch(|s| s.dock_hyperfloat_stack, |s, v| s.dock_hyperfloat_stack = v)),
+        e("dock-hyperfloat-remember", "dock_hyperfloat_remember", HyperFloat, dock, L::Maximize2,
+            t!("Oturum boyunca boyutu hatırla"), None, Control::Switch(|s| s.dock_hyperfloat_remember, |s, v| s.dock_hyperfloat_remember = v)),
+        e("dock-hyperfloat-opacity", "dock_hyperfloat_opacity", HyperFloat, dock, L::Maximize2,
+            t!("Etkin pencere opaklığı"), None, Control::Pick(|s| s.dock_hyperfloat_opacity, |s, v| s.dock_hyperfloat_opacity = v, || (40..=100).step_by(5).map(|n| (n, format!("{n}%"))).collect())),
+        e("dock-hyperfloat-inactive", "dock_hyperfloat_inactive", HyperFloat, dock, L::Maximize2,
+            t!("Etkin olmayan pencere opaklığı"), None, Control::Pick(|s| s.dock_hyperfloat_inactive, |s, v| s.dock_hyperfloat_inactive = v, || (40..=100).step_by(5).map(|n| (n, format!("{n}%"))).collect())),
+        e("dock-hyperfloat-width", "dock_hyperfloat_width", HyperFloat, dock, L::Maximize2,
+            t!("Özel genişlik"), None, Control::Pick(|s| s.dock_hyperfloat_width, |s, v| s.dock_hyperfloat_width = v, || (22..=60).step_by(1).map(|n| (n, format!("{} px", u16::from(n) * 10))).collect())),
+        e("dock-hyperfloat-height", "dock_hyperfloat_height", HyperFloat, dock, L::Maximize2,
+            t!("Özel yükseklik"), None, Control::Pick(|s| s.dock_hyperfloat_height, |s, v| s.dock_hyperfloat_height = v, || (33..=90).step_by(1).map(|n| (n, format!("{} px", u16::from(n) * 10))).collect())),
+        e("dock-hyperfloat-exclude", "dock_hyperfloat_exclude", HyperFloat, dock, L::Maximize2,
+            t!("Yüzen mod dışında tutulan uygulamalar"), None, Control::Apps(|s| &s.dock_hyperfloat_exclude, |s, v| s.dock_hyperfloat_exclude = v)),
         e("dock-hyperfloat-hover", "dock_hyperfloat_hover", HyperFloat, dock, L::Maximize2,
             t!("Üzerine gelince aç"), Some(t!("Kenar simgesine gelince klavye odağını değiştirmeden pencereyi açar.")), Control::Switch(|s| s.dock_hyperfloat_hover, |s, v| s.dock_hyperfloat_hover = v)),
         e("dock-hyperfloat-retract", "dock_hyperfloat_retract", HyperFloat, dock, L::Maximize2,
@@ -1062,11 +1082,11 @@ pub(crate) fn entries() -> Vec<Entry> {
         e("dock-hyperfloat-retract-delay", "dock_hyperfloat_retract_delay", HyperFloat, dock, L::Maximize2,
             t!("Geri çekilme gecikmesi"), Some(t!("Pencere boştayken kenara dönmeden önce beklenen süre.")), Control::Pick(|s| s.dock_hyperfloat_retract_delay, |s, v| s.dock_hyperfloat_retract_delay = v, || [4, 8, 12, 20, 30].into_iter().map(|n| (n, format!("{} ms", u16::from(n) * 100))).collect())),
         e("dock-hyperfloat-size", "dock_hyperfloat_size", HyperFloat, dock, L::Maximize2,
-            t!("İlk pencere boyutu"), Some(t!("Ekranın kullanılabilir alanının yüzdesidir. Uygulamanın en küçük boyutu geçerlidir.")), Control::Pick(|s| s.dock_hyperfloat_size, |s, v| s.dock_hyperfloat_size = v, || [30, 40, 50, 60, 75].into_iter().map(|n| (n, format!("{}%", u16::from(n) * 1))).collect())),
+            t!("İlk pencere boyutu"), Some(t!("Uygulama daha büyük bir en küçük boyut gerektirebilir.")), Control::Pick(|s| match s.dock_hyperfloat_size { 75 => 60, n => n }, |s, v| s.dock_hyperfloat_size = v, || vec![(30, t!("Çok küçük").to_string() + " · 240 × 360"), (35, t!("Küçük boy").to_string() + " · 270 × 405"), (40, t!("Kompakt boy").to_string() + " · 300 × 450"), (50, t!("Orta boy").to_string() + " · 340 × 510"), (60, t!("Büyük boy").to_string() + " · 400 × 600"), (90, t!("Özel boy").to_string())])),
         e("dock-hyperfloat-animation", "dock_hyperfloat_animation", HyperFloat, dock, L::Maximize2,
-            t!("Kayma süresi"), Some(t!("Sıfır, kayma animasyonunu kapatır.")), Control::Pick(|s| s.dock_hyperfloat_animation, |s, v| s.dock_hyperfloat_animation = v, || [0, 12, 18, 24, 32].into_iter().map(|n| (n, format!("{} ms", u16::from(n) * 10))).collect())),
+            t!("Kayma süresi"), Some(t!("Sıfır, kayma animasyonunu kapatır.")), Control::Pick(|s| s.dock_hyperfloat_animation, |s, v| s.dock_hyperfloat_animation = v, || [0, 12, 18, 24, 26, 32].into_iter().map(|n| (n, format!("{} ms", u16::from(n) * 10))).collect())),
         e("dock-hyperfloat-bubble-size", "dock_hyperfloat_bubble_size", HyperFloat, dock, L::Maximize2,
-            t!("Kenar simgesi boyutu"), Some(t!("Kenar simgesinin kırpılmadan önceki çapı.")), Control::Pick(|s| s.dock_hyperfloat_bubble_size, |s, v| s.dock_hyperfloat_bubble_size = v, || [48, 56, 64, 72, 80].into_iter().map(|n| (n, format!("{} px", u16::from(n) * 1))).collect())),
+            t!("Kenar simgesi boyutu"), Some(t!("Kenar simgesinin kırpılmadan önceki çapı.")), Control::Pick(|s| s.dock_hyperfloat_bubble_size, |s, v| s.dock_hyperfloat_bubble_size = v, || [48, 52, 56, 64, 72, 80].into_iter().map(|n| (n, format!("{} px", u16::from(n) * 1))).collect())),
         e("dock-hyperfloat-edge", "dock_hyperfloat_edge", HyperFloat, dock, L::Maximize2,
             t!("Tercih edilen kenar"), Some(t!("Yeni pencerelerin kenar simgesi için başlangıç tarafı.")), Control::Pick(|s| s.dock_hyperfloat_edge, |s, v| s.dock_hyperfloat_edge = v, || vec![(0, t!("Sol").to_string()), (1, t!("Sağ").to_string())])),
         e("dock-hyperfloat-shortcut", "dock_hyperfloat_shortcut", HyperFloat, dock, L::Maximize2,
@@ -1153,6 +1173,11 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
         out.push(section(p, sec.title_at(s.dock_position)));
         let mut rows = rows.into_iter().peekable();
         while let Some(e) = rows.next() {
+            if e.field.starts_with("dock_hyperfloat_") && (!s.dock_hyperfloat
+                || (matches!(e.field, "dock_hyperfloat_width" | "dock_hyperfloat_height") && s.dock_hyperfloat_size != 90))
+            {
+                continue;
+            }
             if e.field == "dock_keep_thin_on_hover" && !s.dock_thin_when_maximized {
                 continue;
             }
@@ -1453,7 +1478,7 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         // (the window is titled with the row's own title, which holds the example: the list needs no text of its own)
         Control::Apps(get, set) => {
             // (two rows use this control: each has a clear button and an example of its own)
-            let (clear_id, example) = if e.id == "dock-fullscreen-ignored-apps" { ("dock-fullscreen-ignored-apps-clear", "FL64.exe, Lightshot.exe") } else { ("dock-ignored-apps-clear", "chrome.exe, Spotify") };
+            let (clear_id, example) = if e.id == "dock-hyperfloat-exclude" { ("dock-hyperfloat-exclude-clear", "game.exe, editor.exe") } else if e.id == "dock-fullscreen-ignored-apps" { ("dock-fullscreen-ignored-apps-clear", "FL64.exe, Lightshot.exe") } else { ("dock-ignored-apps-clear", "chrome.exe, Spotify") };
             text_editor(e.id, p, get(s), set, clear_id, e.title, None, example.to_string(), false)
         }
         Control::Calendar(get, set) => text_editor(
@@ -1477,14 +1502,14 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         }
         Control::Hotkey(get, set) => {
             let current = get(s).to_string();
-            let shown = if current.is_empty() { t!("Ayarla").to_string() } else { current.clone() };
+            let shown = if rf_win::dock::hyperfloat::shortcut_failed() && !current.is_empty() { format!("{} · {}", current, t!("Kısayol kullanılamıyor")) } else if current.is_empty() { t!("Ayarla").to_string() } else { current.clone() };
             button(e.id, p, shown, move |window, cx| {
                 crate::prompt::show(
                     t!("HyperFloat kısayolu"), None, Some((current.clone(), "Ctrl+Alt+F".into())),
                     vec![
                         crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, move |answer, _, cx| {
                             let value = answer.unwrap_or_default().trim().to_string();
-                            if !value.is_empty() && rf_win::hotkey::parse(&value).is_none() {
+                            if !value.is_empty() && rf_win::dock::hyperfloat::parse_shortcut(&value).is_none() {
                                 return Err(t!("Ctrl+Alt+F gibi bir kısayol girin.").to_string());
                             }
                             settings::update(cx, move |s| set(s, value));
@@ -1773,7 +1798,7 @@ mod tests {
         assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_icon", "dock_start_main_only", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_win_search", "shell_clip_panel", "dock_weather_city"]);
         assert_eq!(ids(Section::Middle), ["dock_hyperisland", "dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_compact_when_thin", "dock_window_titles", "dock_window_title_size", "dock_apps_where", "dock_pins_main_only", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_running_divider", "dock_recent_apps", "dock_app_badges", "dock_ignored_apps"]);
         assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_volume_mixer", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds", "dock_clock_hide_date", "dock_language_hint"]);
-        assert_eq!(ids(Section::HyperFloat), ["dock_hyperfloat", "dock_hyperfloat_hover", "dock_hyperfloat_retract", "dock_hyperfloat_fullscreen", "dock_hyperfloat_hover_delay", "dock_hyperfloat_retract_delay", "dock_hyperfloat_size", "dock_hyperfloat_animation", "dock_hyperfloat_bubble_size", "dock_hyperfloat_edge", "dock_hyperfloat_shortcut"]);
+        assert_eq!(ids(Section::HyperFloat), ["dock_hyperfloat", "dock_hyperfloat_bar", "dock_hyperfloat_pin", "dock_hyperfloat_magnet", "dock_hyperfloat_stack", "dock_hyperfloat_remember", "dock_hyperfloat_opacity", "dock_hyperfloat_inactive", "dock_hyperfloat_width", "dock_hyperfloat_height", "dock_hyperfloat_exclude", "dock_hyperfloat_hover", "dock_hyperfloat_retract", "dock_hyperfloat_fullscreen", "dock_hyperfloat_hover_delay", "dock_hyperfloat_retract_delay", "dock_hyperfloat_size", "dock_hyperfloat_animation", "dock_hyperfloat_bubble_size", "dock_hyperfloat_edge", "dock_hyperfloat_shortcut"]);
     }
 
     #[test]
