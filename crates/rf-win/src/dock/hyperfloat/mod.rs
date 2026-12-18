@@ -532,7 +532,15 @@ impl Worker {
         let size = app.as_ref().and_then(|key| self.sizes.get(key)).copied()
             .unwrap_or_else(|| placement::preset(options.size, options.width, options.height));
         let occupied: Vec<_> = self.floats.iter().filter(|f| f.display == d.handle && f.motion != Motion::Collapsed)
-            .map(|f| read_rect(f.hwnd()).unwrap_or(f.floating)).collect();
+            // SetWindowPos is asynchronous. Reserve the destination before the target
+            // processes its first frame, otherwise simultaneous opens can reuse a slot.
+            .map(|f| {
+                if matches!(f.motion, Motion::Sliding { .. }) || Instant::now() < f.ignore_visibility_until {
+                    f.floating
+                } else {
+                    read_rect(f.hwnd()).unwrap_or(f.floating)
+                }
+            }).collect();
         let pos = initial_rect(d.work, size, d.dpi, &occupied);
         if unsafe { IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() } {
             // SW_SHOWNORMAL also leaves a maximize-to-restore placement in its normal state.

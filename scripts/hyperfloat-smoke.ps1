@@ -93,6 +93,10 @@ try {
         Write-Host $form.Bounds
         if ($form.Width -ne 300 -or $form.Height -ne 450) { throw 'Unexpected dimensions at 96 DPI' }
     }
+    $positions = @($forms | ForEach-Object { $_.Left } | Sort-Object)
+    for ($i = 1; $i -lt 5; $i++) {
+        if ($positions[$i] - $positions[$i-1] -lt 312) { throw "Overlapping windows $positions" }
+    }
     ClickStrip $forms[4] 33
     1..10 | ForEach-Object { Pump 65; Frame }
     Frame 'collapsed'

@@ -27,6 +27,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: float-smoke
+          cache-on-failure: true
       - run: cargo test --locked -p rf-win --lib dock::hyperfloat
       - run: cargo build --locked -p rf-win --example hyperfloat_probe
       - shell: powershell
