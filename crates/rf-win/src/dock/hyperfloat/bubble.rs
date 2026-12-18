@@ -3,8 +3,8 @@
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CombineRgn, CreateEllipticRgn, CreateRectRgn, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
-    HDC, InvalidateRect, PAINTSTRUCT, RGN_AND, SetWindowRgn,
+    BeginPaint, CreateRectRgn, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
+    HDC, InvalidateRect, PAINTSTRUCT, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
@@ -27,6 +27,8 @@ pub(super) struct Bubble {
     pub edge: Edge,
     icon: HICON,
     visible: bool,
+    progress: f64,
+    transition: Option<(std::time::Instant, f64, f64)>,
 }
 
 impl Bubble {
@@ -34,7 +36,7 @@ impl Bubble {
         let title: Vec<u16> = label.encode_utf16().chain([0]).collect();
         let instance = unsafe { GetModuleHandleW(None).ok()? };
         let hwnd = unsafe {
-            CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("BUTTON"),
+            CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("BUTTON"),
                 PCWSTR(title.as_ptr()), WS_POPUP | WINDOW_STYLE(BS_ICON as u32), rect.left, rect.top, rect.width(), rect.height(),
                 None, None, Some(instance.into()), None).ok()?
         };
@@ -42,7 +44,7 @@ impl Bubble {
             .and_then(|icon| unsafe { CopyIcon(icon).ok() })
             .or_else(|| unsafe { LoadIconW(None, IDI_APPLICATION).ok().and_then(|i| CopyIcon(i).ok()) })
             .unwrap_or_default();
-        let mut bubble = Self { hwnd, rect, edge, icon, visible: false };
+        let mut bubble = Self { hwnd, rect, edge, icon, visible: false, progress: 0.0, transition: None };
         // BUTTON retains its normal accessible role/name and sends BM_CLICK when invoked by assistive tools.
         if !unsafe { SetWindowSubclass(hwnd, Some(proc), SUBCLASS, host.0 as usize).as_bool() } {
             return None;
@@ -56,28 +58,54 @@ impl Bubble {
     }
 
     pub fn move_to(&mut self, rect: Rect, edge: Edge) -> bool {
-        let d = rect.width();
-        unsafe {
-            let side = if edge == Edge::Left { 1 } else { -1 };
-            if SetPropW(self.hwnd, w!("rustyfiles.HyperFloat.Edge"), Some(windows::Win32::Foundation::HANDLE(side as *mut _))).is_err() {
-                return false;
-            }
-            let round = CreateEllipticRgn(0, 0, d, d);
-            let (left, right) = if edge == Edge::Left { (d / 2, d) } else { (0, d / 2) };
-            let half = CreateRectRgn(left, 0, right, d);
-            let result = CombineRgn(Some(round), Some(round), Some(half), RGN_AND);
-            let _ = DeleteObject(half.into());
-            if result.0 == 0 || SetWindowRgn(self.hwnd, Some(round), true) == 0 {
-                let _ = DeleteObject(round.into());
-                return false;
-            }
-            if SetWindowPos(self.hwnd, Some(HWND_TOPMOST), rect.left, rect.top, d, d, SWP_NOACTIVATE).is_err() {
-                return false;
-            }
-            let _ = InvalidateRect(Some(self.hwnd), None, false);
-        }
         self.rect = rect;
         self.edge = edge;
+        self.render()
+    }
+
+    pub fn animating(&self) -> bool { self.transition.is_some() }
+
+    pub fn reveal(&mut self, hovered: bool, instant: bool, now: std::time::Instant) {
+        let goal = if hovered { 1.0 } else { 0.0 };
+        if instant {
+            self.transition = None;
+            if self.progress != goal {
+                self.progress = goal;
+                self.render();
+            }
+        } else if self.transition.map_or(self.progress, |(_, _, end)| end) != goal {
+            self.transition = Some((now, self.progress, goal));
+        }
+    }
+
+    pub fn frame(&mut self, now: std::time::Instant) {
+        if let Some((start, from, to)) = self.transition {
+            let t = (now.saturating_duration_since(start).as_secs_f64() / 0.13).min(1.0);
+            self.progress = from + (to - from) * t * t * (3.0 - 2.0 * t);
+            if t >= 1.0 { self.transition = None; self.progress = to; }
+            self.render();
+        }
+    }
+
+    fn render(&self) -> bool {
+        let d = self.rect.width();
+        let offset = (f64::from(d / 2) * self.progress).round() as i32;
+        let (left, right, x) = match self.edge {
+            Edge::Left => (d / 2 - offset, d, self.rect.left + offset),
+            Edge::Right => (0, d / 2 + offset, self.rect.left - offset),
+        };
+        unsafe {
+            let clip = CreateRectRgn(left, 0, right, d);
+            if SetWindowRgn(self.hwnd, Some(clip), true) == 0 {
+                let _ = DeleteObject(clip.into());
+                return false;
+            }
+            let alpha = (217.0 + 38.0 * self.progress).round() as u8;
+            if SetLayeredWindowAttributes(self.hwnd, COLORREF(0x010201), alpha, LWA_COLORKEY | LWA_ALPHA).is_err()
+                || SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, self.rect.top, d, d, SWP_NOACTIVATE).is_err()
+            { return false; }
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
         true
     }
 
@@ -145,6 +173,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _: us
             notify(CANCEL);
             LRESULT(0)
         }
+        WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             unsafe {
                 let mut paint = PAINTSTRUCT::default();
@@ -167,16 +196,11 @@ fn draw(hwnd: HWND, dc: HDC) {
         let mut rect = RECT::default();
         if GetClientRect(hwnd, &mut rect).is_ok() {
             let d = rect.right;
-            let dark = crate::accent::system_is_dark();
-            let background = if dark { 0x302622 } else { 0xfcf1e8 };
-            let brush = CreateSolidBrush(COLORREF(background));
+            let brush = CreateSolidBrush(COLORREF(0x010201));
             FillRect(dc, &rect, brush);
             let _ = DeleteObject(brush.into());
-            let left = GetPropW(hwnd, w!("rustyfiles.HyperFloat.Edge")).0 as isize == 1;
-            let s = (d * 2 / 5).max(1);
-            let x = (if left { 3 * d / 4 } else { d / 4 }) - s / 2;
             let icon = SendMessageW(hwnd, BM_GETIMAGE, Some(WPARAM(IMAGE_ICON.0 as usize)), None);
-            let _ = DrawIconEx(dc, x, (d - s) / 2, HICON(icon.0 as *mut _), s, s, 0, None, DI_NORMAL);
+            let _ = DrawIconEx(dc, 0, 0, HICON(icon.0 as *mut _), d, d, 0, None, DI_NORMAL);
         }
     }
 }

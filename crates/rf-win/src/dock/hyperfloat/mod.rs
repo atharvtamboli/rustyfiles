@@ -4,6 +4,7 @@
 
 mod bubble;
 mod placement;
+mod strip;
 
 use std::sync::{Arc, atomic::{AtomicIsize, Ordering}, mpsc};
 use std::time::{Duration, Instant};
@@ -276,6 +277,8 @@ struct Float {
     app: Option<String>,
     tint: Tint,
     opacity: Option<u8>,
+    strip: Option<strip::Strip>,
+    moving: Option<(POINT, Rect, Option<Edge>)>,
     window: WinRef,
     owner: HWND,
     original: Original,
@@ -441,13 +444,14 @@ impl Worker {
             let display = self.display(i);
             let f = &mut self.floats[i];
             if let Some(d) = display {
-                let moved = d.handle != f.display;
+                let moved = d.handle != f.display || f.bubble.as_ref().is_some_and(|b| b.rect.top < d.work.top || b.rect.bottom > d.work.bottom
+                    || b.rect.left + b.rect.width() / 2 != if f.edge == Edge::Left { d.work.left } else { d.work.right });
                 f.display = d.handle;
                 if moved && f.motion == Motion::Expanded {
                     f.floating = fitted_rect(f.floating, d.work);
                     let _ = place(f.hwnd(), f.floating, None);
                 }
-                if f.bubble.is_some() {
+                if f.bubble.is_some() && (moved || !self.options.as_ref().is_some_and(|o| o.stack) || f.bubble.as_ref().is_some_and(|b| b.rect.width() != device_px(self.options.as_ref().unwrap().bubble_size, d.dpi))) {
                     let (edge, center) = (f.edge, f.center);
                     if !self.put_bubble(i, edge, center) {
                         // If the work area no longer has room, give the original window back.
@@ -524,7 +528,7 @@ impl Worker {
             return false;
         }
         let f = Float {
-            app, tint: Tint::default(), opacity: None,
+            app, tint: Tint::default(), opacity: None, strip: None, moving: None,
             window, owner: self.host, original, floating: pos, display: d.handle, edge: options.edge,
             center: pos.top + pos.height() / 2, bubble: None, motion: Motion::Expanded, pinned: options.pin,
             yielded: false, visited: false, must_leave: false, dwell: Dwell::default(), ignore_visibility_until: Instant::now() + Duration::from_millis(400),
@@ -608,6 +612,64 @@ impl Worker {
         }
     }
 
+    fn strip_input(&mut self, handle: HWND, code: isize) {
+        let Some(i) = self.floats.iter().position(|f| f.owned() && f.strip.as_ref().is_some_and(|s| s.hwnd == handle)) else { return };
+        let Some(options) = &self.options else { return };
+        let Some(d) = self.display(i) else { return };
+        let f = &mut self.floats[i];
+        let hwnd = f.hwnd();
+        match code {
+            strip::CLOSE => {
+                // Give confirmation dialogs a normal desktop owner, even if the close is cancelled.
+                let mut old = self.floats.remove(i);
+                old.restore(&self.displays);
+                let _ = super::winops::close_window(old.window);
+            }
+            strip::TUCK => f.tuck(options, d, Instant::now(), false),
+            strip::RESTORE => self.floats.remove(i).restore(&self.displays),
+            strip::LIGHTER | strip::DARKER => {
+                let alpha = f.opacity.unwrap_or(options.opacity).clamp(40, 100);
+                f.opacity = Some(if code == strip::LIGHTER { (alpha + 5).min(100) } else { (alpha - 5).max(40) });
+            }
+            strip::START => {
+                f.moving = Some((cursor(), read_rect(hwnd).unwrap_or(f.floating), None));
+                f.motion = Motion::Expanded;
+            }
+            strip::CANCEL => f.moving = None,
+            strip::MOVE | strip::END => {
+                let Some((start, base, held)) = f.moving else { return };
+                let p = cursor();
+                let dest = self.displays.iter().find(|m| m.rect.contains(p.x, p.y)).copied().unwrap_or(d);
+                let raw = Rect::from_xywh(base.left + p.x - start.x, base.top + p.y - start.y, base.width(), base.height());
+                let (mut pos, side) = if options.magnet { placement::attract(raw, dest.work, dest.dpi, held) } else { (raw, None) };
+                let end = code == strip::END;
+                let collapse = !f.pinned && side.is_some() && (raw.left < dest.work.left || raw.right > dest.work.right);
+                if end && side.is_some() && snap_edge(raw, dest.work, dest.dpi).is_some() {
+                    let pad = device_px(12, dest.dpi);
+                    let x = if side == Some(Edge::Left) { dest.work.left + pad } else { dest.work.right - pad - pos.width() };
+                    pos = Rect::from_xywh(x, pos.top, pos.width(), pos.height());
+                }
+                let mut bounds = dest.work;
+                bounds.top += device_px(26, dest.dpi);
+                pos = fitted_rect(pos, bounds);
+                f.moving = (!end).then_some((start, base, side));
+                if !place(hwnd, pos, None) { return; }
+                f.floating = pos;
+                f.display = dest.handle;
+                if let Some(bar) = &mut f.strip { bar.sync(Some(pos), dest.work, dest.dpi); }
+                if end {
+                    let edge = side.unwrap_or(f.edge);
+                    if self.put_bubble(i, edge, pos.top + pos.height() / 2) && collapse
+                        && let Some(options) = &self.options
+                    {
+                        self.floats[i].tuck(options, dest, Instant::now(), false);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn keyboard(&mut self) {
         let active = unsafe { GetForegroundWindow() };
         if let Some(f) = self.floats.iter().rev().find(|f| f.bubble.as_ref().is_some_and(|b| b.hwnd == active)) {
@@ -669,6 +731,27 @@ impl Worker {
         }
     }
 
+    fn stack_icons(&mut self) {
+        let Some(options) = self.options.as_ref().filter(|o| o.stack) else { return };
+        if self.drag.is_some() { return; }
+        for d in &self.displays {
+            let diameter = device_px(options.bubble_size, d.dpi);
+            let stride = diameter + (diameter / 8).max(1);
+            for side in [Edge::Left, Edge::Right] {
+                let mut group: Vec<_> = self.floats.iter_mut().filter(|f| f.display == d.handle && f.edge == side && f.bubble.is_some()).collect();
+                group.sort_by_key(|f| f.center);
+                let height = group.len() as i32 * stride;
+                if height > d.work.height() || group.len() < 2 { continue; }
+                let y = d.work.top + (d.work.height() - height) / 2;
+                for (index, f) in group.into_iter().enumerate() {
+                    let b = f.bubble.as_mut().unwrap();
+                    let pos = Rect::from_xywh(b.rect.left, y + index as i32 * stride, diameter, diameter);
+                    if b.rect != pos { b.move_to(pos, side); }
+                }
+            }
+        }
+    }
+
     fn tick(&mut self) {
         let now = Instant::now();
         if now.duration_since(self.refreshed) >= Duration::from_secs(1) {
@@ -683,6 +766,7 @@ impl Worker {
             let _ = self.put_bubble(i, edge, center + point.y - start);
             self.drag = Some((h, start, center, true));
         }
+        self.stack_icons();
         let Some(options) = &self.options else { return };
         let front = unsafe { GetForegroundWindow() };
         let fullscreen = options.yield_fullscreen.then(super::fullscreen::foreground).flatten();
@@ -725,24 +809,33 @@ impl Worker {
             let active = belongs(front, hwnd);
             let alpha = f.opacity.unwrap_or(options.opacity);
             f.tint.apply(hwnd, if yielded || iconic { 100 } else if active { alpha } else { alpha.min(options.inactive) });
+            if options.bar && f.strip.is_none() { f.strip = strip::Strip::open(self.host); }
+            if !options.bar { f.strip = None; f.moving = None; }
+            let mut over_strip = false;
+            if let Some(bar) = &mut f.strip {
+                let visible = !yielded && !iconic && f.motion == Motion::Expanded && unsafe { IsWindowVisible(hwnd).as_bool() };
+                bar.sync(if visible { read_rect(hwnd) } else { None }, d.work, d.dpi);
+                over_strip = hit == bar.hwnd || f.moving.is_some();
+            }
             let mut over_bubble = false;
             if let Some(b) = &mut f.bubble {
                 b.show(!yielded);
                 over_bubble = !yielded && hit == b.hwnd;
+                b.reveal(over_bubble, options.animation.is_zero(), now);
             }
             if !over_bubble {
                 f.must_leave = false;
             }
             match f.motion {
                 Motion::Collapsed => {
-                    if f.dwell.elapsed(options.hover && over_bubble && !f.must_leave && !down, options.hover_delay, now) {
+                    if f.dwell.elapsed(options.hover && over_bubble && !f.must_leave && !down && self.drag.is_none(), options.hover_delay.max(if options.animation.is_zero() { Duration::ZERO } else { Duration::from_millis(150) }), now) {
                         f.expand(options, d, now, false);
                     }
                 }
                 Motion::Expanded => {
                     let over_window = belongs(hit, hwnd) || read_rect(hwnd).is_some_and(|r| r.contains(point.x, point.y));
                     f.visited |= over_window || over_bubble;
-                    let idle = !active && !down && self.drag.is_none() && !over_bubble && !over_window && !guarded(hwnd, front);
+                    let idle = !over_strip && !active && !down && self.drag.is_none() && !over_bubble && !over_window && !guarded(hwnd, front);
                     if f.dwell.elapsed(options.retract && f.visited && !f.pinned && !yielded && idle, options.retract_delay, now) {
                         f.tuck(options, d, now, true);
                     }
@@ -766,13 +859,14 @@ impl Worker {
                 f.motion = Motion::Expanded;
                 continue;
             }
+            if let Some(b) = &mut f.bubble { b.frame(now); }
             f.animate(options, now);
         }
     }
 
     fn timers(&mut self) {
         let tick = !self.floats.is_empty();
-        let frame = self.floats.iter().any(|f| matches!(f.motion, Motion::Sliding { .. }));
+        let frame = self.floats.iter().any(|f| f.bubble.as_ref().is_some_and(|b| b.animating()) || matches!(f.motion, Motion::Sliding { .. }));
         for (want, armed, id, interval) in [(tick, &mut self.tick_armed, TICK, 60), (frame, &mut self.frame_armed, FRAME, 16)] {
             if want != *armed {
                 unsafe {
@@ -855,6 +949,7 @@ fn run(ready: &AtomicIsize, rx: mpsc::Receiver<Command>, options: Options, label
         if msg.hwnd == host {
             match msg.message {
                 WAKE => continue,
+                strip::INPUT => worker.strip_input(h(msg.wParam.0 as isize), msg.lParam.0),
                 MOVED => worker.moved(msg.lParam.0),
                 WM_HOTKEY => worker.keyboard(),
                 WM_TIMER if msg.wParam.0 == TICK => worker.tick(),
