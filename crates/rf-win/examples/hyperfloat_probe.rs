@@ -14,6 +14,7 @@ fn main() {
         exclude: String::new(), shortcut: "Ctrl+Alt+F".into(), yield_fullscreen: true,
     };
     let host = HyperFloat::start(opts, Labels {
+        controls: ["Close", "Collapse", "Restore"],
         title: "HyperFloat", expand: "Open", tuck: "Tuck", pin: "Pin", unpin: "Unpin",
         opposite: "Move", restore: "Restore",
     }).unwrap();

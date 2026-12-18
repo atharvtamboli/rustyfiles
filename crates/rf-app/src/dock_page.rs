@@ -1121,7 +1121,47 @@ fn displayed_opacity(s: &Settings) -> u8 {
     displayed_opacity_of(s, s.dock_opacity)
 }
 
-pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+pub(crate) struct OpacitySliders {
+    dock: Option<AnyElement>,
+    active: Option<AnyElement>,
+    inactive: Option<AnyElement>,
+}
+
+fn float_slider(p: &Palette, s: &Settings, cx: &mut App, active: bool) -> AnyElement {
+    let id = if active { 20 } else { 21 };
+    let read = move |s: &Settings| {
+        let value = if active { s.dock_hyperfloat_opacity } else { s.dock_hyperfloat_inactive };
+        value.clamp(40, 100)
+    };
+    let val = read(s);
+    let spec = SliderSpec {
+        id, max: 60, big: 5,
+        get: std::rc::Rc::new(move |cx| read(cx.global::<Settings>()) - 40),
+        apply: std::rc::Rc::new(move |v, cx| {
+            let value = v.min(60) + 40;
+            if read(cx.global::<Settings>()) != value {
+                settings::update_live(cx, move |s| {
+                    if active { s.dock_hyperfloat_opacity = value; } else { s.dock_hyperfloat_inactive = value; }
+                });
+            }
+        }),
+        release: None,
+    };
+    let slider = slider_for(spec, p, val - 40, hg_focus(cx, id), slider_dragged(cx, id));
+    h_flex().gap_3().items_center().child(slider)
+        .child(div().w(px(44.)).text_right().text_sm().text_color(p.text_secondary).child(format!("{val}%")))
+        .into_any_element()
+}
+
+pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> OpacitySliders {
+    OpacitySliders {
+        dock: Some(dock_opacity_slider(p, s, cx)),
+        active: Some(float_slider(p, s, cx, true)),
+        inactive: Some(float_slider(p, s, cx, false)),
+    }
+}
+
+fn dock_opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     /// Slider ID (0..=4 are HyperGlass, 5 is `dock_size`, 6 is `dock_side_size`).
     const DOCK_OPACITY_SLIDER_ID: usize = 7;
     let val = displayed_opacity(s);
@@ -1155,7 +1195,7 @@ pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElem
 /// The page: the intro, then the sections. A control that needs the dock is drawn dimmed and inert, with a line that says why;
 /// it is never left out, so it is found by the search and the user sees where it is. `size_slider` is the size row's slider, built by
 /// the caller (it needs the app's focus handles); without one the row shows the value.
-pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<AnyElement>) -> Vec<AnyElement> {
+pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<OpacitySliders>) -> Vec<AnyElement> {
     let shell_holds_dock = shell_holds_dock_on();
     let effective;
     let s = if shell_holds_dock && !s.dock_enabled {
@@ -1173,7 +1213,8 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
         out.push(section(p, sec.title_at(s.dock_position)));
         let mut rows = rows.into_iter().peekable();
         while let Some(e) = rows.next() {
-            if e.field.starts_with("dock_hyperfloat_") && (!s.dock_hyperfloat
+            // Search indexes the complete page without live slider widgets.
+            if opacity_slider.is_some() && e.field.starts_with("dock_hyperfloat_") && (!s.dock_hyperfloat
                 || (matches!(e.field, "dock_hyperfloat_width" | "dock_hyperfloat_height") && s.dock_hyperfloat_size != 90))
             {
                 continue;
@@ -1184,7 +1225,11 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
             let slider = if matches!(e.control, Control::Size(..)) {
                 size_slider.take()
             } else if matches!(e.control, Control::Opacity(..)) {
-                opacity_slider.take()
+                opacity_slider.as_mut().and_then(|controls| controls.dock.take())
+            } else if e.field == "dock_hyperfloat_opacity" {
+                opacity_slider.as_mut().and_then(|controls| controls.active.take())
+            } else if e.field == "dock_hyperfloat_inactive" {
+                opacity_slider.as_mut().and_then(|controls| controls.inactive.take())
             } else {
                 None
             };
@@ -1257,7 +1302,7 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
         }
         _ => e.desc.map(str::to_string),
     };
-    let is_slider = matches!(e.control, Control::Size(..) | Control::Opacity(..));
+    let is_slider = slider.is_some() || matches!(e.control, Control::Size(..) | Control::Opacity(..));
     let control = match slider {
         Some(slider) if is_slider && state != RowState::Inert => slider,
         // (the slider without its widget, as in a test, shows the value)

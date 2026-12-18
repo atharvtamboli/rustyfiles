@@ -28,6 +28,8 @@ pub(super) struct Bubble {
     icon: HICON,
     visible: bool,
     progress: f64,
+    top: i32,
+    travel: Option<(std::time::Instant, i32)>,
     transition: Option<(std::time::Instant, f64, f64)>,
 }
 
@@ -44,7 +46,7 @@ impl Bubble {
             .and_then(|icon| unsafe { CopyIcon(icon).ok() })
             .or_else(|| unsafe { LoadIconW(None, IDI_APPLICATION).ok().and_then(|i| CopyIcon(i).ok()) })
             .unwrap_or_default();
-        let mut bubble = Self { hwnd, rect, edge, icon, visible: false, progress: 0.0, transition: None };
+        let mut bubble = Self { hwnd, rect, edge, icon, visible: false, top: rect.top, travel: None, progress: 0.0, transition: None };
         // BUTTON retains its normal accessible role/name and sends BM_CLICK when invoked by assistive tools.
         if !unsafe { SetWindowSubclass(hwnd, Some(proc), SUBCLASS, host.0 as usize).as_bool() } {
             return None;
@@ -53,17 +55,28 @@ impl Bubble {
         if !bubble.move_to(rect, edge) {
             return None;
         }
-        bubble.show(true);
+        // The worker shows the icon only when there is no visible control strip.
         Some(bubble)
     }
 
     pub fn move_to(&mut self, rect: Rect, edge: Edge) -> bool {
+        self.top = rect.top;
+        self.travel = None;
         self.rect = rect;
         self.edge = edge;
         self.render()
     }
 
-    pub fn animating(&self) -> bool { self.transition.is_some() }
+    pub fn reorder(&mut self, pos: Rect, instant: bool) {
+        if instant || !self.visible || self.rect.width() != pos.width() {
+            self.move_to(pos, self.edge);
+        } else {
+            self.travel = Some((std::time::Instant::now(), self.top));
+            self.rect = pos;
+        }
+    }
+
+    pub fn animating(&self) -> bool { self.transition.is_some() || self.travel.is_some() }
 
     pub fn reveal(&mut self, hovered: bool, instant: bool, now: std::time::Instant) {
         let goal = if hovered { 1.0 } else { 0.0 };
@@ -79,6 +92,12 @@ impl Bubble {
     }
 
     pub fn frame(&mut self, now: std::time::Instant) {
+        if let Some((start, from)) = self.travel {
+            let t = (now.saturating_duration_since(start).as_secs_f64() / 0.21).min(1.0);
+            self.top = from + (f64::from(self.rect.top - from) * (1.0 - (1.0 - t).powi(3))).round() as i32;
+            if t >= 1.0 { self.travel = None; }
+            if self.transition.is_none() { self.render(); }
+        }
         if let Some((start, from, to)) = self.transition {
             let t = (now.saturating_duration_since(start).as_secs_f64() / 0.13).min(1.0);
             self.progress = from + (to - from) * t * t * (3.0 - 2.0 * t);
@@ -102,7 +121,7 @@ impl Bubble {
             }
             let alpha = (217.0 + 38.0 * self.progress).round() as u8;
             if SetLayeredWindowAttributes(self.hwnd, COLORREF(0x010201), alpha, LWA_COLORKEY | LWA_ALPHA).is_err()
-                || SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, self.rect.top, d, d, SWP_NOACTIVATE).is_err()
+                || SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, self.top, d, d, SWP_NOACTIVATE).is_err()
             { return false; }
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
@@ -116,7 +135,7 @@ impl Bubble {
         }
     }
 
-    pub fn menu(&self, labels: &Labels, collapsed: bool, pinned: bool) -> i32 {
+    pub fn menu(&self, labels: &Labels, collapsed: bool, pinned: bool, anchor: Option<HWND>) -> i32 {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return 0 };
             let rows = [(1, if collapsed { labels.expand } else { labels.tuck }),
@@ -127,9 +146,10 @@ impl Bubble {
             }
             let mut point = POINT::default();
             let _ = GetCursorPos(&mut point);
-            let _ = SetForegroundWindow(self.hwnd);
+            let anchor = anchor.unwrap_or(self.hwnd);
+            let _ = SetForegroundWindow(anchor);
             crate::menu_theme::apply();
-            let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, Some(0), self.hwnd, None).0;
+            let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, Some(0), anchor, None).0;
             let _ = DestroyMenu(menu);
             id
         }

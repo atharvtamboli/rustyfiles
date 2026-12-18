@@ -18,24 +18,28 @@ pub(super) const END: isize = 6;
 pub(super) const CANCEL: isize = 7;
 pub(super) const LIGHTER: isize = 8;
 pub(super) const DARKER: isize = 9;
+pub(super) const MENU: isize = 10;
 
 pub(super) struct Strip {
     pub hwnd: HWND,
     rect: Option<Rect>,
     hover: isize,
+    controls: [&'static str; 3],
 }
 
 impl Strip {
-    pub fn open(host: HWND) -> Option<Self> {
+    pub fn open(host: HWND, controls: [&'static str; 3]) -> Option<Self> {
         unsafe {
             let hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
                 w!("BUTTON"), w!("HyperFloat"), WS_POPUP, 0, 0, 0, 0, None, None, None, None).ok()?;
-            let strip = Self { hwnd, rect: None, hover: 0 };
+            let strip = Self { hwnd, controls, rect: None, hover: 0 };
             if !SetWindowSubclass(hwnd, Some(proc), 1, host.0 as usize).as_bool() { return None; }
             SetLayeredWindowAttributes(hwnd, COLORREF(0), 242, LWA_ALPHA).ok()?;
             Some(strip)
         }
     }
+
+    pub fn visible(&self) -> bool { self.rect.is_some() }
 
     pub fn sync(&mut self, target: Option<Rect>, work: Rect, dpi: u32) {
         let height = device_px(26, dpi);
@@ -55,6 +59,9 @@ impl Strip {
             let hot = hit(self.hwnd);
             if hot != self.hover {
                 self.hover = hot;
+                let hint = self.controls.get(hot.wrapping_sub(1) as usize).copied().unwrap_or("HyperFloat");
+                let text: Vec<_> = hint.encode_utf16().chain([0]).collect();
+                let _ = SetWindowTextW(self.hwnd, windows::core::PCWSTR(text.as_ptr()));
                 let _ = InvalidateRect(Some(self.hwnd), None, false);
             }
         }
@@ -98,6 +105,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: 
         WM_CAPTURECHANGED => unsafe {
             if SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) == START { send(CANCEL); }
         },
+        WM_RBUTTONUP | WM_CONTEXTMENU => send(MENU),
         WM_MOUSEWHEEL if wp.0 & 8 != 0 => send(if (wp.0 >> 16) as i16 > 0 { LIGHTER } else { DARKER }),
         WM_ERASEBKGND => return LRESULT(1),
         WM_PAINT => unsafe {
@@ -127,7 +135,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: 
                     }
                 }
             }
-            fill(r.right / 2 - px(20), px(11), px(40), px(4), px(4), if hot == START { 0xe8e8e8 } else { 0x918b85 });
+            if (CLOSE..=RESTORE).contains(&hot) {
+                let mut name = [0u16; 128];
+                let len = GetWindowTextW(hwnd, &mut name).max(0) as usize;
+                let mut tip = RECT { left: px(72), right: r.right - px(8), ..r };
+                let _ = SetBkMode(dc, TRANSPARENT);
+                let _ = SetTextColor(dc, COLORREF(0xf1efec));
+                DrawTextW(dc, &mut name[..len], &mut tip, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+            } else {
+                fill(r.right / 2 - px(20), px(11), px(40), px(4), px(4), if hot == START { 0xe8e8e8 } else { 0x918b85 });
+            }
             let _ = EndPaint(hwnd, &ps);
         },
         _ => return unsafe { DefSubclassProc(hwnd, msg, wp, lp) },

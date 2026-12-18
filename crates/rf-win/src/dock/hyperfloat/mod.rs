@@ -15,7 +15,7 @@ use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_LBUTTON, VK_RBUTTON,
+    GetAsyncKeyState, GetLastInputInfo, IsWindowEnabled, LASTINPUTINFO, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
@@ -71,6 +71,7 @@ pub struct Options {
 
 #[derive(Clone)]
 pub struct Labels {
+    pub controls: [&'static str; 3],
     pub title: &'static str,
     pub expand: &'static str,
     pub tuck: &'static str,
@@ -324,6 +325,7 @@ impl Float {
         unsafe { let _ = ShowWindowAsync(hwnd, if activate { SW_RESTORE } else { SW_SHOWNOACTIVATE }); }
         let _ = place(hwnd, if options.animation.is_zero() { to } else { from }, Some(HWND_TOPMOST));
         self.floating = to;
+        if activate { unsafe { let _ = SetForegroundWindow(hwnd); } }
         self.visited = true;
         self.motion = if options.animation.is_zero() { Motion::Expanded } else {
             Motion::Sliding { from, to, start: now, retract: false, interruptible: false }
@@ -402,7 +404,7 @@ struct Worker {
 
 impl Worker {
     fn configure(&mut self, options: Option<Options>) {
-        if options == self.options {
+        if options == self.options && !shortcut_failed() {
             return;
         }
         let shortcut = |o: &Option<Options>| o.as_ref().map(|p| p.shortcut.clone());
@@ -431,6 +433,7 @@ impl Worker {
     }
 
     fn refresh(&mut self) {
+        let Some(options) = self.options.clone() else { return };
         let screens = super::monitors::displays().into_iter().map(|d| d.info).collect::<Vec<_>>();
         if screens.is_empty() {
             return;
@@ -451,7 +454,7 @@ impl Worker {
                     f.floating = fitted_rect(f.floating, d.work);
                     let _ = place(f.hwnd(), f.floating, None);
                 }
-                if f.bubble.is_some() && (moved || !self.options.as_ref().is_some_and(|o| o.stack) || f.bubble.as_ref().is_some_and(|b| b.rect.width() != device_px(self.options.as_ref().unwrap().bubble_size, d.dpi))) {
+                if f.bubble.is_some() && (moved || !options.stack || f.bubble.as_ref().is_some_and(|b| b.rect.width() != device_px(options.bubble_size, d.dpi))) {
                     let (edge, center) = (f.edge, f.center);
                     if !self.put_bubble(i, edge, center) {
                         // If the work area no longer has room, give the original window back.
@@ -522,7 +525,11 @@ impl Worker {
             // SW_SHOWNORMAL also leaves a maximize-to-restore placement in its normal state.
             unsafe { let _ = ShowWindowAsync(hwnd, SW_SHOWNORMAL); }
         }
-        if !place(hwnd, pos, Some(HWND_TOPMOST)) {
+        let from = fitted_rect(Rect::from_xywh(pos.left, pos.top + device_px(18, d.dpi), pos.width(), pos.height()), d.work);
+        let motion = if options.animation.is_zero() { Motion::Expanded } else {
+            Motion::Sliding { from, to: pos, start: Instant::now(), retract: false, interruptible: false }
+        };
+        if !place(hwnd, if options.animation.is_zero() { pos } else { from }, Some(HWND_TOPMOST)) {
             original.restore(hwnd, &self.displays);
             unsafe { let _ = RemovePropW(hwnd, MARK); }
             return false;
@@ -530,7 +537,7 @@ impl Worker {
         let f = Float {
             app, tint: Tint::default(), opacity: None, strip: None, moving: None,
             window, owner: self.host, original, floating: pos, display: d.handle, edge: options.edge,
-            center: pos.top + pos.height() / 2, bubble: None, motion: Motion::Expanded, pinned: options.pin,
+            center: pos.top + pos.height() / 2, bubble: None, motion, pinned: options.pin,
             yielded: false, visited: false, must_leave: false, dwell: Dwell::default(), ignore_visibility_until: Instant::now() + Duration::from_millis(400),
         };
         self.floats.push(f);
@@ -619,6 +626,12 @@ impl Worker {
         let f = &mut self.floats[i];
         let hwnd = f.hwnd();
         match code {
+            strip::MENU => {
+                if let Some(b) = &f.bubble {
+                    let handle = b.hwnd;
+                    self.button(handle, bubble::MENU);
+                }
+            }
             strip::CLOSE => {
                 // Give confirmation dialogs a normal desktop owner, even if the close is cancelled.
                 let mut old = self.floats.remove(i);
@@ -690,7 +703,7 @@ impl Worker {
         let Some(d) = self.display(i) else { return };
         if msg == bubble::PRESS {
             let p = cursor();
-            self.drag = Some((hwnd, p.y, self.floats[i].center, false));
+            self.drag = Some((hwnd, p.y, p.y, false));
             return;
         }
         if msg == bubble::RELEASE {
@@ -700,8 +713,8 @@ impl Worker {
             }
             let dy = cursor().y - start;
             if moved || dy.abs() >= 4 {
-                let edge = self.floats[i].edge;
-                let _ = self.put_bubble(i, edge, center + dy);
+                let edge = if cursor().x < d.work.left + d.work.width() / 2 { Edge::Left } else { Edge::Right };
+                let _ = self.put_bubble(i, edge, (center + dy).clamp(d.work.top, d.work.bottom));
                 return;
             }
         }
@@ -709,7 +722,8 @@ impl Worker {
         let f = &mut self.floats[i];
         let collapsed = f.motion == Motion::Collapsed;
         let action = if msg == bubble::MENU {
-            f.bubble.as_ref().unwrap().menu(&self.labels, collapsed, f.pinned)
+            let anchor = f.strip.as_ref().filter(|s| s.visible()).map(|s| s.hwnd);
+            f.bubble.as_ref().unwrap().menu(&self.labels, collapsed, f.pinned, anchor)
         } else { 1 };
         let now = Instant::now();
         match action {
@@ -738,15 +752,20 @@ impl Worker {
             let diameter = device_px(options.bubble_size, d.dpi);
             let stride = diameter + (diameter / 8).max(1);
             for side in [Edge::Left, Edge::Right] {
-                let mut group: Vec<_> = self.floats.iter_mut().filter(|f| f.display == d.handle && f.edge == side && f.bubble.is_some()).collect();
+                let mut group: Vec<_> = self.floats.iter_mut().filter(|f| f.display == d.handle && f.edge == side && f.bubble.is_some() && !f.strip.as_ref().is_some_and(|s| s.visible())).collect();
                 group.sort_by_key(|f| f.center);
                 let height = group.len() as i32 * stride;
                 if height > d.work.height() || group.len() < 2 { continue; }
-                let y = d.work.top + (d.work.height() - height) / 2;
+                let midpoint = group[group.len() / 2].center;
+                let y = (midpoint - height / 2).clamp(d.work.top, d.work.bottom - height);
                 for (index, f) in group.into_iter().enumerate() {
                     let b = f.bubble.as_mut().unwrap();
                     let pos = Rect::from_xywh(b.rect.left, y + index as i32 * stride, diameter, diameter);
-                    if b.rect != pos { b.move_to(pos, side); }
+                    if b.rect != pos {
+                        b.reorder(pos, options.animation.is_zero());
+                        f.must_leave = true;
+                        f.dwell = Dwell::default();
+                    }
                 }
             }
         }
@@ -809,7 +828,7 @@ impl Worker {
             let active = belongs(front, hwnd);
             let alpha = f.opacity.unwrap_or(options.opacity);
             f.tint.apply(hwnd, if yielded || iconic { 100 } else if active { alpha } else { alpha.min(options.inactive) });
-            if options.bar && f.strip.is_none() { f.strip = strip::Strip::open(self.host); }
+            if options.bar && f.strip.is_none() { f.strip = strip::Strip::open(self.host, self.labels.controls); }
             if !options.bar { f.strip = None; f.moving = None; }
             let mut over_strip = false;
             if let Some(bar) = &mut f.strip {
@@ -819,11 +838,11 @@ impl Worker {
             }
             let mut over_bubble = false;
             if let Some(b) = &mut f.bubble {
-                b.show(!yielded);
+                b.show(!yielded && !f.strip.as_ref().is_some_and(|s| s.visible()));
                 over_bubble = !yielded && hit == b.hwnd;
                 b.reveal(over_bubble, options.animation.is_zero(), now);
             }
-            if !over_bubble {
+            if !over_bubble && !f.bubble.as_ref().is_some_and(|b| b.animating()) {
                 f.must_leave = false;
             }
             match f.motion {
@@ -835,7 +854,7 @@ impl Worker {
                 Motion::Expanded => {
                     let over_window = belongs(hit, hwnd) || read_rect(hwnd).is_some_and(|r| r.contains(point.x, point.y));
                     f.visited |= over_window || over_bubble;
-                    let idle = !over_strip && !active && !down && self.drag.is_none() && !over_bubble && !over_window && !guarded(hwnd, front);
+                    let idle = unsafe { IsWindowEnabled(hwnd).as_bool() } && !over_strip && !active && !down && self.drag.is_none() && !over_bubble && !over_window && !guarded(hwnd, front);
                     if f.dwell.elapsed(options.retract && f.visited && !f.pinned && !yielded && idle, options.retract_delay, now) {
                         f.tuck(options, d, now, true);
                     }
@@ -855,8 +874,8 @@ impl Worker {
                 && (belongs(foreground, f.hwnd()) || belongs(hit, f.hwnd()) || guarded(f.hwnd(), foreground))
             {
                 // A click, a drag, or a keyboard/menu interaction during the slide takes precedence.
-                let _ = place(f.hwnd(), from, None);
-                f.motion = Motion::Expanded;
+                let current = read_rect(f.hwnd()).unwrap_or(from);
+                f.motion = Motion::Sliding { from: current, to: from, start: now, retract: false, interruptible: false };
                 continue;
             }
             if let Some(b) = &mut f.bubble { b.frame(now); }

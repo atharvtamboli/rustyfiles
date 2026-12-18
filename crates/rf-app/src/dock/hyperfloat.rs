@@ -46,6 +46,7 @@ pub(super) fn on_settings(cx: &mut App) {
         host.0.configure(configured);
     } else if let Some(configured) = configured {
         let labels = Labels {
+            controls: [t!("Kapat"), t!("Küçült"), t!("Geri yükle")],
             title: "HyperFloat",
             expand: t!("HyperFloat'u aç"),
             tuck: t!("Kenara çek"),
