@@ -464,7 +464,7 @@ const SOURCES: &[(Page, &[Sub])] = &[
     (Page::Appearance, &[Sub::AppearanceTheme, Sub::AppearanceWindow, Sub::Tabs, Sub::AppearanceBars, Sub::AppearanceSidebar, Sub::FilesView, Sub::FilesPreview, Sub::AppearanceHome]),
     (Page::Advanced, &[Sub::FilesArchives, Sub::GeneralBackup, Sub::GeneralStartup, Sub::GeneralOps, Sub::FilesCopy, Sub::FilesDelete, Sub::Performance, Sub::Integration, Sub::Admin, Sub::ContextMenu, Sub::Diagnostics, Sub::Developer]),
     (Page::Look, &[Sub::LookWindow, Sub::LookContent, Sub::LookTypes]),
-    (Page::Dock, &[Sub::DockGeneral, Sub::DockLeft, Sub::DockMiddle, Sub::DockRight]),
+    (Page::Dock, &[Sub::DockGeneral, Sub::DockLeft, Sub::DockMiddle, Sub::DockRight, Sub::DockHyperFloat]),
 ];
 
 /// The subs an old page gives rows to.
@@ -7576,7 +7576,8 @@ mod search_tests {
                     // (and the card of what our control centre shows, right under that switch: one more)
                     let extra = crate::dock::weather_card::cards(&p, &s).len() + 2;
                     assert_eq!(noted.len(), entries.len() + extra, "one card per entry, none dropped and none twice");
-                    assert_eq!(noted.last().map(|f| f.title.as_str()), Some("Durum simgeleri"), "the buttons' card closes the page");
+                    assert_eq!(noted.iter().rfind(|f| f.sub == Sub::DockRight).map(|f| f.title.as_str()),
+                        Some("Durum simgeleri"), "the buttons' card closes the right island's section");
                     for e in &entries {
                         // searched by its own title, and by a word of its description, it is found and opens the Dock page
                         let hits = matching(noted.clone(), e.title);
@@ -7587,7 +7588,7 @@ mod search_tests {
                             assert!(matching(noted.clone(), word).iter().any(|f| f.title == e.title), "{} is not found by `{word}`", e.field);
                         }
                     }
-                    assert!(noted.iter().all(|f| matches!(f.sub, Sub::DockGeneral | Sub::DockLeft | Sub::DockMiddle | Sub::DockRight)));
+                    assert!(noted.iter().all(|f| matches!(f.sub, Sub::DockGeneral | Sub::DockLeft | Sub::DockMiddle | Sub::DockRight | Sub::DockHyperFloat)));
                 }
             }
         });

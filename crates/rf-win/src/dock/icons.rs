@@ -222,6 +222,12 @@ pub(crate) fn extract_resource(file: &Path, index: i32, px: u32) -> Option<Bgra>
 
 /// The icon a window has set itself (or its class has), asked without ever waiting long for a window that does not answer.
 pub(super) fn window_icon(hwnd: isize, px: u32) -> Option<Bgra> {
+    let _ = px;
+    borrowed_window_icon(hwnd).and_then(hicon_to_bgra)
+}
+
+/// The window or class owns this handle. Copy it if it needs to survive a paint or cross a thread.
+pub(super) fn borrowed_window_icon(hwnd: isize) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, HICON, ICON_BIG, ICON_SMALL2, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_GETICON};
     let h = HWND(hwnd as *mut _);
@@ -235,9 +241,7 @@ pub(super) fn window_icon(hwnd: isize, px: u32) -> Option<Bgra> {
         (v != 0).then_some(HICON(v as *mut _))
     };
     // never destroyed: these belong to the window or its class
-    let icon = ask(ICON_BIG).or_else(|| ask(ICON_SMALL2)).or_else(|| class(GCLP_HICON)).or_else(|| class(GCLP_HICONSM))?;
-    let _ = px;
-    hicon_to_bgra(icon)
+    ask(ICON_BIG).or_else(|| ask(ICON_SMALL2)).or_else(|| class(GCLP_HICON)).or_else(|| class(GCLP_HICONSM))
 }
 
 /// An `HICON` as straight-alpha BGRA at its own size. An icon without an alpha channel gets its transparency from its mask.

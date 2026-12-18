@@ -422,7 +422,10 @@ impl MenuView {
         };
         // rustyfiles' Start: the app's pin there too, when Start is ours and the app is in its "All apps" (issue 174)
         let fixed = model::with_start_row(fixed, super::start::dock_pin_state(&app, cx));
-        let fixed = model::with_window_rows(fixed, &monitors);
+        let mut fixed = model::with_window_rows(fixed, &monitors);
+        if super::hyperfloat::enabled(cx) && let Some(at) = fixed.iter().position(|r| *r == Fixed::FitToScreen) {
+            fixed.insert(at + 1, Fixed::HyperFloat);
+        }
         self.active = Some(Active { app, windows, jump, icon, display_name: None, menu: Menu::new(fixed), sections: Vec::new() });
         self.shown = true;
         self.closing = false;
@@ -637,6 +640,11 @@ impl MenuView {
                     });
                 }
             }
+            RowId::Fixed(Fixed::HyperFloat) => {
+                if let Some(w) = a.windows.first().copied() {
+                    super::hyperfloat::open(w, cx);
+                }
+            }
             RowId::Fixed(Fixed::CloseWindow) => {
                 // (the one used last: the first of the list; if it is not the window it was any more, nothing is closed)
                 if let Some(w) = a.windows.first() {
@@ -779,6 +787,7 @@ fn fixed_label(f: Fixed, app_name: &str) -> (Option<L>, String) {
         Fixed::Properties => (Some(L::Wrench), t!("Özellikler").to_string()),
         Fixed::MoveToMonitor(n) => (Some(L::Monitor), format!("{}: {n}", t!("Monitörde aç"))),
         Fixed::FitToScreen => (Some(L::Maximize2), t!("Ekrana sığdır").to_string()),
+        Fixed::HyperFloat => (Some(L::Maximize2), t!("HyperFloat'ta aç").to_string()),
         Fixed::Pin => (Some(L::Pin), t!("Dock'a sabitle").to_string()),
         Fixed::Unpin => (Some(L::PinOff), t!("Dock'tan kaldır").to_string()),
         Fixed::PinStart => (Some(L::Pin), t!("Başlat'a sabitle").to_string()),

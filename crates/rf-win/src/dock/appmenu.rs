@@ -34,6 +34,8 @@ pub enum Fixed {
     MoveToMonitor(u32),
     /// Bring the app's window inside the work area of the monitor it is on (`winmove::fitted_rect`).
     FitToScreen,
+    /// Float the most recently used window of this app.
+    HyperFloat,
     /// Ask the app's one window to close.
     CloseWindow,
     /// Ask all of the app's windows (the count) to close.

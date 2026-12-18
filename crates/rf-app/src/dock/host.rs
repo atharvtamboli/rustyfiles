@@ -2510,6 +2510,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     fresh.apply_side_effects();
     let new = Prefs::of(&fresh);
     cx.set_global(fresh);
+    super::hyperfloat::on_settings(cx);
     // the accent the user chose for rustyfiles is the dock's too: its colours are read again when it changed
     if let Some(env) = cx.try_global::<Env>()
         && env.accent != rf_win::accent::color()
@@ -2749,6 +2750,7 @@ pub fn shutdown(cx: &mut App) {
         return;
     }
     super::corners::stop(cx);
+    let floating = super::hyperfloat::take(cx);
     super::gaps::stop(cx);
     super::bin_feed::stop(cx);
     super::band_backdrop::stop(cx);
@@ -2777,7 +2779,14 @@ pub fn shutdown(cx: &mut App) {
     // this is not)
     drop(host);
     log::info!("dock: stopped");
-    cx.quit();
+    if let Some(floating) = floating {
+        cx.spawn(async move |cx| {
+            cx.background_executor().spawn(async move { floating.stop() }).await;
+            let _ = cx.update(|cx| cx.quit());
+        }).detach();
+    } else {
+        cx.quit();
+    }
 }
 
 /// Opens one island window at the rectangle (device px). The window is a transparent pop-up that is not activated when shown; its
@@ -2974,6 +2983,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     sync_autohide(cx);
     // the screen's bottom corners: Start and Show desktop
     super::corners::start(cx);
+    super::hyperfloat::on_settings(cx);
     // the room between the islands as a right-click target (nothing runs while the setting is off)
     super::gaps::on_settings(cx);
     // HyperIsland (nothing runs while the setting is off)

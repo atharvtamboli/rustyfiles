@@ -91,6 +91,7 @@ pub mod fullscreen;
 pub mod gaps;
 pub mod ghost;
 pub mod grow;
+pub mod hyperfloat;
 pub mod hyperisland;
 pub mod grow_panels;
 pub mod hit;

@@ -2017,6 +2017,18 @@ pub struct Settings {
     /// HyperIsland (notes/design/2026-12-13-hyperisland.md): the middle island grows upwards for a moment when the volume, the
     /// brightness, a headset, the charger, the keyboard language or a drive changes. Off by default (a new setting), its own switch.
     pub dock_hyperisland: bool,
+    /// Compact native windows and their edge bubbles. The worker belongs to the running Dock.
+    pub dock_hyperfloat: bool,
+    pub dock_hyperfloat_hover: bool,
+    pub dock_hyperfloat_retract: bool,
+    pub dock_hyperfloat_fullscreen: bool,
+    pub dock_hyperfloat_hover_delay: u8,
+    pub dock_hyperfloat_retract_delay: u8,
+    pub dock_hyperfloat_size: u8,
+    pub dock_hyperfloat_animation: u8,
+    pub dock_hyperfloat_bubble_size: u8,
+    pub dock_hyperfloat_edge: u8,
+    pub dock_hyperfloat_shortcut: String,
     /// A middle click on a window's card in the hover preview asks that window to close, as on Windows' taskbar (off).
     pub dock_preview_middle_close: bool,
     /// A right click on an app's icon in the dock opens the dock's own app menu (on). Off: it does nothing, as before.
@@ -2601,6 +2613,17 @@ impl Default for Settings {
             dock_magnify: DockMagnify::Full,
             dock_hover_previews: true,
             dock_hyperisland: false,
+            dock_hyperfloat: false,
+            dock_hyperfloat_hover: true,
+            dock_hyperfloat_retract: true,
+            dock_hyperfloat_fullscreen: true,
+            dock_hyperfloat_hover_delay: 1,
+            dock_hyperfloat_retract_delay: 8,
+            dock_hyperfloat_size: 40,
+            dock_hyperfloat_animation: 18,
+            dock_hyperfloat_bubble_size: 64,
+            dock_hyperfloat_edge: 1,
+            dock_hyperfloat_shortcut: "Ctrl+Alt+F".into(),
             dock_preview_middle_close: false,
             dock_app_menu: true,
             dock_gap_menu: false,
