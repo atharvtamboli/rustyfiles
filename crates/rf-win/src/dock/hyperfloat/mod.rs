@@ -206,8 +206,21 @@ impl Original {
     fn restore(&self, hwnd: HWND, displays: &[MonitorInfo]) {
         let mut saved = self.placement_on(displays);
         saved.flags |= WPF_ASYNCWINDOWPLACEMENT;
+        let normal = saved.showCmd == SW_SHOWNORMAL.0 as u32;
+        let tucked = unsafe { IsIconic(hwnd).as_bool() };
         unsafe {
+            // Restore a minimized external window on its own queue before applying
+            // its desktop bounds. Leave originally minimized/maximized states alone.
+            if tucked && normal { let _ = ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE); }
             let _ = SetWindowPlacement(hwnd, &saved);
+        }
+        if tucked && normal {
+            let monitor = displays.iter().find(|m| m.handle == self.monitor.handle).or_else(|| displays.first());
+            let mut r = screen_rect(saved.rcNormalPosition);
+            if self.workspace && let Some(d) = monitor {
+                r = workspace_to_screen(r, d.rect, d.work);
+            }
+            let _ = place(hwnd, r, None);
         }
         set_topmost(hwnd, self.topmost);
     }

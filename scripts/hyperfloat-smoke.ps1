@@ -119,11 +119,17 @@ try {
     Write-Host "Green restored $restored"
     Frame 'green'
     $probe.StandardInput.WriteLine('disable')
-    Pump 800
-    foreach ($i in 0,1,4) {
-        if (!$forms[$i].Bounds.Equals($before[$i])) { throw "Restore $i" }
+    $probe.StandardInput.Flush()
+    for ($n = 0; $n -lt 40; $n++) {
+        Pump 100
+        $pending = @(0,1,4 | Where-Object { !$forms[$_].Bounds.Equals($before[$_]) -or [DesktopFixture]::IsIconic($forms[$_].Handle) })
+        if ($pending.Count -eq 0) { break }
     }
     Frame 'restored'
+    foreach ($i in 0,1,4) {
+        Write-Host "Restore $i expected $($before[$i]) actual $($forms[$i].Bounds), minimized $([DesktopFixture]::IsIconic($forms[$i].Handle))"
+    }
+    if ($pending.Count) { throw "Restore $pending" }
     if (!$closed) { throw 'Red control' }
     if (!$restored) { throw 'Green control' }
     if (!$focusKept) { throw 'Focus changed on hover' }
