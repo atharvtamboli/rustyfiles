@@ -13,7 +13,7 @@ fn main() {
         stack: true, remember: true, opacity: 100, inactive: 95, width: 30, height: 45,
         exclude: String::new(), shortcut: "Ctrl+Alt+F".into(), yield_fullscreen: true,
     };
-    let host = HyperFloat::start(opts, Labels {
+    let host = HyperFloat::start(opts.clone(), Labels {
         controls: ["Close", "Collapse", "Restore"],
         title: "HyperFloat", expand: "Open", tuck: "Tuck", pin: "Pin", unpin: "Unpin",
         opposite: "Move", restore: "Restore",
@@ -24,6 +24,8 @@ fn main() {
     for line in io::stdin().lock().lines() {
         match line.unwrap().trim_start_matches('\u{feff}') {
             "disable" => host.configure(None),
+            "retract" => host.configure(Some(Options { retract: true, ..opts.clone() })),
+            "manual" => host.configure(Some(opts.clone())),
             "status" => {
                 use std::io::Write;
                 println!("shortcut_failed={}", shortcut_failed());

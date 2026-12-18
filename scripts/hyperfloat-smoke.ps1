@@ -10,6 +10,8 @@ public class DesktopFixture {
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point pt);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint color, out byte alpha, out uint flags);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
 }
@@ -56,6 +58,21 @@ function ClickStrip($form, $offset) {
     [DesktopFixture]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
     Pump 50
     [DesktopFixture]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+}
+function ClickDocument($window) {
+    [void][DesktopFixture]::SetCursorPos(($window.Left+100),($window.Top+110))
+    Pump 100
+    [DesktopFixture]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+    Pump 50
+    [DesktopFixture]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+    Pump 250
+    if ([DesktopFixture]::GetForegroundWindow() -ne $window.Handle) { throw 'Fixture lost focus' }
+}
+function ToggleFloat($window) {
+    if ([DesktopFixture]::GetForegroundWindow() -ne $window.Handle) { throw 'Unexpected shortcut target' }
+    foreach ($vk in 17,18,70) { [DesktopFixture]::keybd_event($vk,0,0,[UIntPtr]::Zero) }
+    foreach ($vk in 70,18,17) { [DesktopFixture]::keybd_event($vk,0,2,[UIntPtr]::Zero) }
+    Pump 900
 }
 try {
     1..5 | ForEach-Object {
@@ -122,6 +139,53 @@ try {
     $restored = $forms[3].Bounds.Equals($before[3])
     Write-Host "Green restored $restored"
     Frame 'green'
+    ClickDocument $forms[0]
+    [Windows.Forms.SendKeys]::SendWait('floatcheck')
+    Pump 100
+    if (!$forms[0].Controls[0].Text.Contains('floatcheck')) { throw 'Keyboard input' }
+    Write-Host 'Native text editing passed'
+    [uint32]$key = 0
+    [byte]$alpha = 0
+    [uint32]$flags = 0
+    if (![DesktopFixture]::GetLayeredWindowAttributes($forms[1].Handle,[ref]$key,[ref]$alpha,[ref]$flags) -or $alpha -ne 242) {
+        throw "Expected inactive opacity 242, read $alpha"
+    }
+    Write-Host "Inactive opacity $alpha"
+    ToggleFloat $forms[0]
+    if (!$forms[0].Bounds.Equals($before[0])) { throw 'Ctrl+Alt+F restore' }
+    ToggleFloat $forms[0]
+    if ($forms[0].Width -ne 300 -or $forms[0].Height -ne 450) { throw 'Ctrl+Alt+F float' }
+    Write-Host 'Ctrl+Alt+F restored and re-floated the foreground fixture'
+    $dragY = $forms[0].Top - 13
+    [void][DesktopFixture]::SetCursorPos(($forms[0].Left + 150),$dragY)
+    Pump 150
+    [DesktopFixture]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+    Pump 120
+    [void][DesktopFixture]::SetCursorPos(165,$dragY)
+    Pump 220
+    [DesktopFixture]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+    Pump 400
+    if ($forms[0].Left -ne 12) { throw "Snap at $($forms[0].Left)" }
+    Write-Host 'Magnetic snap to 12 px'
+    $probe.StandardInput.WriteLine('retract')
+    $probe.StandardInput.Flush()
+    ClickDocument $forms[1]
+    [void][DesktopFixture]::SetCursorPos(800,150)
+    Pump 1400
+    if ([DesktopFixture]::IsIconic($forms[1].Handle)) { throw 'Retracted foreground document' }
+    $forms[3].Activate()
+    Pump 1600
+    if (![DesktopFixture]::IsIconic($forms[1].Handle)) { throw 'Did not retract inactive document' }
+    Frame 'stack'
+    $icons = @(-29,29 | ForEach-Object {
+        $pt = New-Object Drawing.Point ($work.Right-12),([int]($work.Height/2)+$_)
+        [DesktopFixture]::WindowFromPoint($pt)
+    })
+    if ($icons[0] -eq $icons[1]) { throw 'Expected two distinct stacked icons' }
+    Write-Host "Auto-retraction and two edge handles $icons"
+    $probe.StandardInput.WriteLine('manual')
+    $probe.StandardInput.Flush()
+    Pump 150
     $probe.StandardInput.WriteLine('disable')
     $probe.StandardInput.Flush()
     for ($n = 0; $n -lt 40; $n++) {
