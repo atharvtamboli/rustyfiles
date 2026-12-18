@@ -44,9 +44,22 @@ jobs:
             $exe = "$pwd\app\current\rustyfiles.exe"
           }
           if (!(Test-Path $exe)) { throw "Missing $exe" }
-          $app = Start-Process -FilePath $exe -ArgumentList "$pwd\documents" -PassThru
+          $env:RUST_LOG = 'info'
+          $app = Start-Process -FilePath $exe -ArgumentList '--dock' -PassThru -RedirectStandardError "$pwd\stderr.log"
           Start-Sleep -Seconds 15
-          Get-Process rustyfiles | Select-Object Id,MainWindowTitle,Responding
+          Get-Process rustyfiles | Format-List Id,MainWindowTitle,Responding | Out-String | Write-Host
+          if ($app.HasExited) { Write-Host "Dock exit $($app.ExitCode)" }
+          Get-Content stderr.log -Tail 20
+          Get-ChildItem fixture-settings -Recurse | Select-Object Name,Length | Format-Table | Out-String | Write-Host
+          Get-ChildItem fixture-settings -Recurse -Filter '*.log' | ForEach-Object { Get-Content $_.FullName -Tail 12 }
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $area = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $shot = New-Object Drawing.Bitmap $area.Width,$area.Height
+          $graphics = [Drawing.Graphics]::FromImage($shot)
+          $graphics.CopyFromScreen($area.Location,[Drawing.Point]::Empty,$area.Size)
+          $shot.Save("$pwd\desk.png",[Drawing.Imaging.ImageFormat]::Png)
+          $graphics.Dispose()
+          $shot.Dispose()
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type @'
           using System;
@@ -83,3 +96,8 @@ jobs:
           if (!$form.Bounds.Equals($original)) { throw 'Packaged restore failed' }
           $form.Dispose()
           Write-Host 'Verified packaged HyperFloat activation and restoration'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-${{ matrix.edition }}
+          path: desk.png
