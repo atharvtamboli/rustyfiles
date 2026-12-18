@@ -13,13 +13,22 @@
 
 <p align="center"><sub>本文为译文，以英文版 <a href="README.md">README</a> 为准。</sub></p>
 
-<img alt="rustyfiles：一款永不卡在磁盘上的 Windows 和 macOS 文件管理器。使用 Rust 编写。图中为 rustyfiles 窗口显示一个含 100,000 个文件的文件夹，打开耗时 281 毫秒" src="docs/readme/cover.png" width="100%">
+<img alt="rustyfiles：一款永不卡在磁盘上的 Windows 和 macOS 文件管理器。使用 Rust 编写。图中为 rustyfiles 窗口显示一个含 100,000 个文件的文件夹，打开耗时 105 毫秒" src="docs/readme/cover.png" width="100%">
 
 <p align="center">
   <b>一款永不等待磁盘的文件管理器。</b><br>
   标签页、双窗格、像文件夹一样打开的压缩包，以及按 <kbd>Space</kbd> 即可预览。<br>
   使用 Rust 从零编写，支持 Windows，现已支持 macOS。
 </p>
+
+<table align="center">
+  <tr>
+    <td align="center" width="25%"><h3>0.1 s</h3>打开含 100,000 个文件的文件夹<br><sub>文件资源管理器：1.15 s</sub></td>
+    <td align="center" width="25%"><h3>17×</h3>复制 10,000 个小文件的速度提升<br><sub>1.0 s，文件资源管理器：17 s</sub></td>
+    <td align="center" width="25%"><h3>0.02 s</h3>将 20,000 个文件移到回收站<br><sub>Windows 自带引擎：2.3 s</sub></td>
+    <td align="center" width="25%"><h3>10×</h3>解压 RAR 比官方 UnRAR 快<br><sub>我们自研的引擎 rarchive</sub></td>
+  </tr>
+</table>
 
 <p align="center">
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/gelenmedya/rustyfiles?label=download&labelColor=232326&color=ff6a1a"></a>
@@ -33,10 +42,29 @@
 <p align="center">
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe"><img alt="下载 Windows 版" src="https://img.shields.io/badge/Download_for_Windows-FF6A1A?style=for-the-badge&logo=windows11&logoColor=white"></a>
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-mac.dmg"><img alt="下载 macOS 版（测试版）" src="https://img.shields.io/badge/Download_for_macOS_(beta)-232326?style=for-the-badge&logo=apple&logoColor=white"></a>
+  <a href="https://sourceforge.net/projects/rustyfiles/"><img alt="Download from SourceForge" src="https://img.shields.io/badge/SourceForge-232326?style=for-the-badge&logo=sourceforge&logoColor=white"></a>
   <br>
   <a href="https://rustyfiles.com"><img alt="官方网站" src="https://img.shields.io/badge/rustyfiles.com-232326?style=flat-square&logo=googlechrome&logoColor=white"></a>
-  <a href="https://discord.gg/K2banZ36zJ"><img alt="加入 Discord" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <a href="https://discord.gg/rustyfiles"><img alt="加入 Discord" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <a href="https://github.com/sponsors/gelenmedya"><img alt="在 GitHub 上赞助" src="https://img.shields.io/badge/Sponsor-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white"></a>
   <a href="https://www.buymeacoffee.com/ozerguzel"><img alt="请我喝杯咖啡" src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black"></a>
+  <br>
+  <sub>由一个人开发。如果 rustyfiles 成为你每天使用的文件管理器，请考虑支持它。</sub>
+</p>
+
+> [!WARNING]
+> **Microsoft Defender 和部分其他杀毒软件可能会把下载的文件识别为木马（例如 "Trojan:Win32/Wacatac.B!ml"）。这是误报。**
+> 这是基于机器学习的判断，针对的是安装程序（Velopack）放在应用旁边的小型启动器。自 1.1.6 起，这个启动器就是我们自己的，由本仓库构建（`crates/rf-launcher`），位于安装程序、便携版 zip 和每个已更新的副本中。我们仍在等待 SignPath Foundation 的代码签名证书，以便为每个版本签名。相关文件已提交给 Microsoft。详情和进展见 [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200)。
+
+> [!IMPORTANT]
+> **请只从本仓库的 [Releases](https://github.com/gelenmedya/rustyfiles/releases)、[rustyfiles.com](https://rustyfiles.com)（它会链接到这里）、其 [Scoop bucket](https://github.com/gelenmedya/scoop-rustyfiles) 或 [SourceForge 镜像](https://sourceforge.net/projects/rustyfiles/) 获取 rustyfiles。**
+> 已安装的副本会从 Releases 自动更新。rustyfiles.org 等网站，以及其他账号下的本仓库副本，都不是我的；rustyfiles.org 提供的下载文件也不是我们的文件。
+> rustyfiles 的任何人都不会请你把命令粘贴到 PowerShell 或“运行”框中来安装或修复：这样要求的评论或消息就是恶意软件。GitHub 会在每个发布文件旁边显示其 SHA-256，
+> 每个版本的发布说明末尾都附有它的 VirusTotal 扫描结果。
+
+<p align="center">
+  <a href="https://trendshift.io/repositories/346358?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-346358"><img alt="rustyfiles on Trendshift: repository of the day" src="https://trendshift.io/api/badge/trendshift/repositories/346358/daily" width="250" height="55"></a>
+  <a href="https://trendshift.io/repositories/346358?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-346358"><img alt="rustyfiles on Trendshift: Rust repository of the day" src="https://trendshift.io/api/badge/trendshift/repositories/346358/daily?language=Rust" width="250" height="55"></a>
 </p>
 
 <table>
@@ -49,7 +77,7 @@
     <td width="33%" valign="top">
       <b>资源管理器的工作，做得更快</b><br>
       标签页、双窗格、将压缩包视为文件夹、用于即时搜索的名称索引、批量重命名、撤销，
-      以及自研的复制引擎：处理小文件时快 14 倍。
+      以及自研的复制引擎：处理小文件时快 17 倍。
     </td>
     <td width="33%" valign="top">
       <b>免费，而且属于你</b><br>
@@ -68,32 +96,29 @@
 
 ## 速度有多快
 
-<img alt="速度测试图，以 rustyfiles 列表的形式呈现：打开含 100,000 个文件的文件夹，rustyfiles 耗时 281 毫秒，文件资源管理器耗时 2,318 毫秒（快 8 倍）；含 2,000 张图片的文件夹，rustyfiles 为 278 毫秒，文件资源管理器为 2,177 毫秒（8 倍）；复制 10,000 个小文件，rustyfiles 为 1.8 秒，文件资源管理器为 25.6 秒（14 倍）；解压含 10,000 个文件的 ZIP，rustyfiles 为 3.6 秒，文件资源管理器为 32.4 秒（9 倍）" src="docs/readme/speed.png" width="100%">
+<img alt="打开文件夹：rustyfiles 与文件资源管理器、Files、Arke 和 Sigma 的对比" src="docs/readme/compare-speed.png" width="100%">
 
-打开含 100,000 个文件的文件夹只需 281 毫秒（文件资源管理器：2.3 秒）。这些数字来自应用内置的速度测试，
-即 设置 › 速度测试，你可以在自己的电脑上亲自验证。
+打开含 100,000 个文件的文件夹，rustyfiles 在后台运行时（设置 › 高级）只需 101 毫秒，从应用冷启动开始也只需 237 毫秒；
+文件资源管理器需要 1.15 秒。在我们测量过的所有文件管理器中（包括 Arke），rustyfiles 在每个文件夹上都是最快的，无论是从冷启动开始还是在后台运行。
+这些数字来自应用内置的速度测试，即 设置 › 速度测试，你可以在自己的电脑上亲自验证。
 
 <details>
 <summary><b>每项测量及其测量方法</b></summary>
 
 #### 打开文件夹
 
-从启动应用到文件夹列表完全静止的时间，在新窗口中测得，文件夹已位于操作系统的文件缓存中。
-预热后运行三次，取中位数。
+从启动应用到文件夹列表完全静止的时间，在新窗口中测得。预热后运行三次，取中位数；对每个应用来说，文件夹和程序都已位于 Windows 的文件缓存中。“后台运行”：应用的进程已经在运行，rustyfiles、Arke 和 Files 默认都会让进程常驻（rustyfiles：设置 › 高级 › 关闭窗口后在后台继续运行）。“从零启动”：测试时该应用没有任何进程在运行。
 
-| 文件夹 | rustyfiles | 文件资源管理器 | [Files](https://files.community) |
-|---|--:|--:|--:|
-| 空文件夹 | 281 ms | 1,006 ms | 813 ms |
-| 1,000 个文件 | 284 ms | 2,214 ms | 1,893 ms |
-| 10,000 个文件 | 286 ms | 2,221 ms | 1,053 ms |
-| 100,000 个文件 | 281 ms | 2,318 ms | 4,069 ms |
-| 2,000 张图片（缩略图） | 278 ms | 2,177 ms | 1,075 ms |
-| 列出 10,000 个文件后的内存占用 | 39 MB | 69 MB | 204 MB |
+| 文件夹 | rustyfiles（后台运行） | rustyfiles（从零启动） | 文件资源管理器 | [Files](https://files.community)（后台运行） | [Arke](https://github.com/Koimsurai/Arke)（后台运行） | Arke（从零启动） | [Explorer++](https://explorerplusplus.com) | [Double Commander](https://doublecmd.sourceforge.io) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| 空文件夹 | **52 ms** | 180 ms | 972 ms | 700 ms | 74 ms | 291 ms | 494 ms | 544 ms |
+| 1,000 个文件 | **52 ms** | 195 ms | 1,147 ms | 1,489 ms | 78 ms | 300 ms | 824 ms | 590 ms |
+| 10,000 个文件 | **55 ms** | 216 ms | 1,088 ms | 1,707 ms | 84 ms | 313 ms | 1,986 ms | 589 ms |
+| 100,000 个文件 | **101 ms** | 237 ms | 1,148 ms | 3,962 ms | 111 ms | 362 ms | 14,913 ms | 1,395 ms |
+| 2,000 张图片 | **49 ms** | 191 ms | 1,152 ms | 1,401 ms | 51 ms | 302 ms | 839 ms | 548 ms |
+| 列出 100,000 个文件后的内存占用 | 52 MB | 63 MB | 87 MB | 278 MB | 73 MB | 66 MB | 226 MB | 140 MB |
 
-测量于同一台机器（Ryzen 7 9800X3D，NVMe SSD，Windows 11），时间为 2026-11-16，所用版本为 rustyfiles
-0.8.6 与 Files 4.3。rustyfiles 与资源管理器各自启动了新进程。Files 原本已在后台运行，因此其时间并非冷启动的时间；
-它还会分步填充列表，计时直到画面不再变化为止。内存为私有工作集，即任务管理器显示的数值。
-开启“保持在后台运行”时，新的 rustyfiles 窗口不会启动新进程，显示已列出的文件夹用时 93–168 毫秒（2026-11-06，较早的版本）。
+[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) 的启动用时为 346 毫秒；它无法指定要打开哪个文件夹，所以没有单独的一行。测量于同一台机器（Ryzen 7 9800X3D，32 GB，NVMe SSD，Windows 11）：rustyfiles 1.1.5、Files 4.3 与 Arke 0.12 于 2026-12-08 测得；文件资源管理器（空文件夹除外）、Explorer++ 与 Double Commander 于 2026-12-02 测得。内存为窗口自身进程的私有工作集（任务管理器显示的数值）；对于有多个进程的应用，只统计这一个进程。
 
 #### 一个不断变化的 100,000 个文件的文件夹
 
@@ -172,41 +197,54 @@ rustyfiles 运行期间，文件夹监视器会保持索引为最新；两次运
 | 400 MB 固实压缩 | 0.95 s | **0.21 s**（4.5×） |
 | 400 MB，520 个文件 | 1.03 s | **0.063 s**（16×） |
 
-#### 复制与解压
+#### 复制
 
-将我们自研的引擎与 Windows 自带的进行对比（rustyfiles 0.8.6，2026-11-16）：
+<img alt="复制：rustyfiles 与文件资源管理器、robocopy、FastCopy 和 TeraCopy 的对比" src="docs/readme/copy-speed.png" width="100%">
 
-| | Windows | rustyfiles |
+从一块 NVMe SSD 复制到另一块（C: 到 E:），每个工具都计时到它显示完成为止，取三次的中位数：
+
+|  | rustyfiles | 文件资源管理器 / Files（Windows 自带引擎） | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|---|--:|--:|--:|--:|--:|
+| 10,000 个小文件（40 MB） | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
+| 150 张照片和视频片段（3.3 GB） | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
+| 一个 4.3 GB 的文件 | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
+| 10,000 个小文件，复制到无 DRAM 的 SSD（exFAT） | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+
+在机械硬盘上（包括 USB 硬盘盒中的），rustyfiles 与文件资源管理器一样，一次只复制一个文件。
+
+#### 删除与解压
+
+|  | rustyfiles | Windows 自带引擎（文件资源管理器） |
 |---|--:|--:|
-| 复制 100 个文件夹中的 10,000 个小文件（41 MB） | 25.6 s | **1.8 s**（14×） |
-| 复制一个 1 GB 的文件 | 0.61 s | 0.44 s |
-| 解压含 10,000 个文件的 ZIP | 32.4 s | **3.6 s**（9×） |
+| 将 20,000 个文件（2.48 GB）移到回收站 | **0.02 s** | 2.3 s |
+| 解压含 10,000 个文件的 ZIP | **3.2 s** | 26.2 s |
 
-复制时会将小文件分散到多个文件夹中，因为多个线程同时写入同一文件夹时会相互等待；单个大文件的速度受限于磁盘，而非引擎。
-它自行处理文件名冲突（替换、跳过或两者都保留），支持暂停与继续，可以逐字节校验每次复制，还能限制速度。
-复制测试脚本为 `crates/rf-win/examples/copybench.rs`。
+回收站的对比采用的是 [Arke 自己的测试](https://github.com/Koimsurai/Arke/blob/main/docs/benchmarks.md)：20 个各含 1,000 个文件的文件夹，从按下 Delete 键开始计时，直到文件夹消失。Arke 0.12 在相同的文件上用时 22 毫秒（三次的中位数；rustyfiles 为 19 毫秒）。
 
-所有数字：均来自同一台机器（Ryzen 7 9800X3D，NVMe SSD，Windows 11），2026 年 11 月。
+复制引擎自行处理文件名冲突（替换、跳过或两者都保留），支持暂停与继续，可以逐字节校验每次复制，还能限制速度。复制测试脚本为 `crates/rf-win/examples/copybench.rs`。
+
+所有数字：均来自同一台机器（Ryzen 7 9800X3D，32 GB，NVMe SSD，Windows 11），2026 年 11 月和 12 月。
 
 </details>
 
 ## 功能概览
 
-- **浏览。** 标签页可拖出为新窗口，可保存会话，支持双窗格、详细信息、网格、列表和分栏视图、分组、预览窗格、颜色标签、Shelf、网络共享与 FTP。
+- **浏览。** 标签页可拖出为新窗口，可保存会话，支持双窗格、详细信息、网格、列表、分栏和照片视图、分组、预览窗格、颜色标签、Shelf、网络共享、FTP 与 SFTP。
 - **文件。** 撤销与重做，批量重命名，按需计算文件夹大小，磁盘占用以树状图显示，完整的资源管理器右键菜单，并可与其他所有应用进行拖放。
 - **压缩包。** ZIP、7z、RAR、tar 与 ISO 均可像文件夹一样打开；ZIP、7z 和 tar 可在内部编辑。
+- **转换。** 右键 › 转换可把图片、音频、视频、文档、表格和压缩包转成其他格式。
 - **搜索。** 驱动器的名称索引，以及用于应用、文件、书签和 Windows 设置的快速搜索（<kbd>Alt</kbd>+<kbd>Space</kbd>）。
-- **Windows。** 可选择将其设为默认文件管理器，包括 <kbd>Win</kbd>+<kbd>E</kbd> 以及其他应用的“打开”和“保存”对话框。
+- **Windows。** 可选择将其设为默认文件管理器，包括 <kbd>Win</kbd>+<kbd>E</kbd> 以及其他应用的“打开”和“保存”对话框。实验功能：Dock、开始菜单和桌面，甚至可以取代资源管理器。
 - **49 种语言**，跟随系统语言。
 
 <details>
 <summary><b>各项功能详解</b></summary>
 
-**浏览。** 标签页可拖动以重新排序，或拖出到新窗口。可将窗口的标签页（包括分割窗格）保存为一个命名会话，之后再重新打开。
+**浏览。** 标签页可拖动以重新排序，或拖出到新窗口；标签页可以固定，也可以命名。可将窗口的标签页（包括分割窗格）保存为一个命名会话，之后再重新打开。
 新建标签页时会打开主页或当前所在的文件夹（设置 › 常规）。双窗格。详细信息、网格、列表和分栏视图（列表可像资源管理器一样逐列填充），
-类似资源管理器紧凑视图的紧凑项目，分组，预览窗格，搜索，颜色标签，Shelf，库，网络共享与 FTP。
+按图片自身比例排布的照片视图（<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>6</kbd>），类似资源管理器紧凑视图的紧凑项目，分组，预览窗格，搜索，颜色标签，Shelf，库，网络共享，FTP 与 SFTP（服务器的文件夹可在标签页中打开）。详细信息视图可按多列排序：用 <kbd>Shift</kbd>+点击第二个列标题。缩略图保存在磁盘上，所以文件夹第二次打开更快（设置 › 文件）。
 Git 状态列。按需计算文件夹大小：点击“计算大小”；结果会在重启后保留，并可显示占用的磁盘空间。
-在文件夹或驱动器上选择“显示磁盘占用”，会列出占用空间最多的项目，并附带一个可点击进入的树状图。
+在文件夹或驱动器上选择“显示磁盘占用”，会列出占用空间最多的项目，并附带一个可点击进入的树状图，还能找出内容相同的文件，把多余的副本送进回收站，每个文件保留一份。
 库和图库等虚拟文件夹会在 rustyfiles 中打开；Windows 在“此电脑”下列出的设备（通过 USB 连接的手机或 Phone Link）会出现在主页的“设备”中。
 Windows 已识别的云盘文件夹（OneDrive、Proton Drive、Dropbox、MEGA 等）位于侧边栏中。
 
@@ -219,10 +257,12 @@ Windows 已识别的云盘文件夹（OneDrive、Proton Drive、Dropbox、MEGA �
 可在所有内核上创建 ZIP、7z 和 tar.zst。读取由 [rarchive](https://github.com/gelenmedya/rarchive) 完成，这是我们自研的纯 Rust
 引擎（也[发布在 crates.io 上](https://crates.io/crates/rarchive)）：解码一个 1.3 GB 的 WinRAR 压缩包，速度是 UnRAR 的十倍。
 
+**转换。** 右键 › 转换可把图片（JPEG、PNG、WebP、AVIF、GIF、ICO、JPEG XL、SVG，输入还可以是相机 RAW）、音频（MP3、AAC、FLAC、WAV、AIFF、OGG，输入还可以是 Opus）、视频（MP4、仅音频、动图 GIF、某一帧存为图片）、文档（Markdown、HTML 和文本转 PDF 与 DOCX，多张图片合成一个 PDF，PDF 页面转图片）、表格（CSV、TSV、XLSX、ODS、JSON、HTML、Markdown）和压缩包（转为 ZIP、7z 或 tar.zst）写成其他格式，放在原文件旁边。代码是我们自己的；AAC 和视频用的是 Windows 自带的编码器。在文件上点鼠标中键会打开一圈它可以变成的格式；<kbd>Shift</kbd>+点击会询问该格式的选项（质量、比特率等），并可保存为默认值。`rustyfiles convert <文件> --to <格式>` 可在终端里做同样的事。
+
 **Windows。** 可选择将其设为默认文件管理器：文件夹、<kbd>Win</kbd>+<kbd>E</kbd>、此电脑和回收站都会在 rustyfiles 中打开。
 也可以选择让其他应用的“打开”“保存”和“选择文件夹”对话框同样在 rustyfiles 中打开（设置 › 高级），
 并且那里的图钉按钮可以为每个应用保留一个起始文件夹。在“照片”或其他 Store 应用中打开的图片和视频会带上其所在文件夹，因此“上一个”和“下一个”可以正常使用。
-资源管理器的 `/select,` 与 `shell:` 路径均可使用。支持 Mica、深色模式和系统强调色。当游戏或渲染任务占满 GPU 时，绘制会在 GPU 与 CPU 之间切换，且不会闪烁。
+资源管理器的 `/select,` 与 `shell:` 路径均可使用。支持 Mica、深色模式和系统强调色。当游戏或渲染任务占满 GPU 时，绘制会在 GPU 与 CPU 之间切换，且不会闪烁。设置分为十二个类别，主页的快速设置把最能发挥 rustyfiles 作用的项目列出来，一键即可。屏幕阅读器可以读出文件列表、标签页、侧边栏、工具栏以及“打开”和“保存”窗口。
 
 **地址栏中的命令。** 与资源管理器相同：按 <kbd>Ctrl</kbd>+<kbd>L</kbd>，输入 `cmd`、`powershell`、`wt` 或 `code .`，然后按 <kbd>Enter</kbd>。
 输入的文本首先会被当作一个位置（路径、驱动器、`%VAR%`、`shell:`）；如果当前文件夹中有同名的文件夹或文件，则始终优先使用它。
@@ -247,7 +287,7 @@ Windows 已识别的云盘文件夹（OneDrive、Proton Drive、Dropbox、MEGA �
 ## DirectLook
 
 选中一个文件并按 <kbd>Space</kbd>：视频和音频使用各自的播放器，图片、文本和代码，压缩包的内容，以及其他所有文件的详细信息卡片。
-方向键可在文件夹中切换，文件夹保持打开。它作为独立程序运行，因此一个大型视频不会拖慢文件管理器；如果启用它，它也可以在资源管理器和桌面上使用（设置 › DirectLook）。
+方向键可在文件夹中切换，文件夹保持打开；选中两个文件并按 <kbd>Space</kbd> 可以比较它们。文本可以选中并复制。它作为独立程序运行，因此一个大型视频不会拖慢文件管理器；如果启用它，它也可以在资源管理器和桌面上使用（设置 › DirectLook）。
 
 ## Ferry
 
@@ -275,10 +315,14 @@ rustyfiles 自带的下载管理器，是一个附加组件：设置 › 附加�
 支持种子文件和磁力链接，提供下载页面，并且视频可在视频未下载完成时就在 DirectLook 中播放。它是一个独立程序
 （[源代码](https://github.com/gelenmedya/hyperdownload)，MIT 许可证），仅在你点击“安装”时下载，下载后会先核对其 SHA-256，并可随时移除。
 
+## 附加组件
+
+设置 › 附加组件里还有两个，安装方式相同，都是我们自己做的（MIT）：**HyperTask**，窗口永不卡死的任务管理器（[源代码](https://github.com/gelenmedya/hypertask)），Dock 可以用它代替 Windows 的任务管理器；以及 **inalterm**，一个 Windows 上的 GPU 终端（实验功能，[源代码](https://github.com/gelenmedya/inalterm)）。这一页是一个商店：一个列表，点开每一行可以看到详情，每个附加组件都标明是 rustyfiles 出品还是社区出品，并有一个“主题”部分，可以安装颜色主题并应用。
+
 ## Windows 上的实验功能：HyperGlass、Dock 与桌面
 
 默认关闭，且仍处于早期阶段：仅在一台配有两台显示器的电脑上构建并试用过。可能存在粗糙之处，欢迎反馈你发现的问题。
-资源管理器会继续在后台运行；Windows 的任何内容都不会在磁盘上被删除或替换。
+在运行 rustyfiles 的四种方式中（设置 › 常规 › rustyfiles 如何运行），前三种里资源管理器会继续在后台运行，Windows 的任何内容都不会在磁盘上被删除或替换。第四种，把 rustyfiles 用作 Windows 外壳，登录时不会启动资源管理器；出问题时，一个小小的守护程序会把资源管理器还给你，卸载后一切恢复原状。
 
 <img alt="桌面上方的 rustyfiles Dock 位于底部（三个浮动岛：开始与搜索、固定和运行中的应用、托盘与时钟），左侧展开着 Dock 的开始面板，显示固定的应用和最近的文件；中间是 HyperSearch，显示搜索 adobe 找到的应用；右侧是控制中心，包含 Wi-Fi、蓝牙、以太网、正在播放的歌曲、音量和亮度" src="docs/readme/shell.png" width="100%">
 
@@ -292,6 +336,10 @@ rustyfiles 自带的下载管理器，是一个附加组件：设置 › 附加�
   托盘图标，控制中心以及通知面板。开启后，轻触 Windows 键会打开 Dock 的开始面板，<kbd>Alt</kbd>+<kbd>Tab</kbd> 会打开它的切换器。
   关闭 Dock 后，Windows 自带的任务栏和开始菜单会恢复。
 - **桌面**由 rustyfiles 绘制，随 Dock 一同提供：保留你的壁纸和图标，并提供圆角选项。
+- **Dock 样式**（设置 › Dock）：分开的岛或一整条栏，应用也可以紧挨着开始和搜索放置。
+- **HyperIsland**（设置 › Dock › HyperIsland，默认关闭）：中间的岛会向上长出，显示刚刚发生的变化：音量、亮度、刚开始播放的歌曲、耳机、充电器、键盘语言，以及可以安全移除的 U 盘。
+- **作为外壳。** 没有资源管理器时，<kbd>Win</kbd>+<kbd>R</kbd>、<kbd>Win</kbd>+<kbd>I</kbd> 和 <kbd>Win</kbd>+<kbd>Space</kbd> 仍可使用，Windows 设置可以打开，截图可用 <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>、控制中心的按钮或 `rustyfiles --snip` 进行；它的通知可以复制图片里的文字，由 Windows 自带的 OCR 识别。
+- **HyperMouse**（默认关闭）：指针移动时会产生模糊拖影，摇动鼠标时指针会变大。
 - **每台显示器的亮度。** Windows 只为笔记本电脑自带的屏幕提供滑块；Dock 的控制中心则为每台显示器提供一个。外接显示器通过 DDC/CI 进行设置，过去十五年里几乎所有桌面显示器都支持通过 DisplayPort、HDMI 和 DVI 使用它。
   如果某台显示器没有滑块，请检查其自身菜单中是否已开启 DDC/CI；部分扩展坞、KVM 切换器和转接器不会传递该信号。
 
@@ -305,6 +353,8 @@ Dock、桌面、HyperSearch 和 DirectLook 目前仍仅在 Windows 上提供，H
 支持 Apple 芯片与 Intel 芯片的 Mac，需要 macOS 26（Tahoe）。它与 Windows 版一样自动更新。
 
 ## 安装
+
+> **请只从本仓库的 Releases、[rustyfiles.com](https://rustyfiles.com)、winget、Scoop 或 [SourceForge](https://sourceforge.net/projects/rustyfiles/) 下载 rustyfiles。** rustyfiles.org 等相似网站与我们无关：rustyfiles.org 分发的是带有隐藏挖矿程序的副本（[#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)）。
 
 **Windows。** [下载 rustyfiles-win-Setup.exe](https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe)
 （约 50 MB），然后打开它。如果 Windows 提示“Windows 已保护你的电脑”，请点击 **更多信息**，再点击 **仍要运行**：安装程序尚未进行代码签名，
@@ -325,7 +375,7 @@ scoop install rustyfiles/rustyfiles
 ```
 
 **便携版或 ARM64：** 便携版 zip 和 ARM64 安装程序（`rustyfiles-win-arm64-Setup.exe`）可在 [Releases](https://github.com/gelenmedya/rustyfiles/releases) 页面下载。
-需要 Windows 11（Windows 10 未经测试）。Linux 版已在计划中。
+需要 Windows 11（Windows 10 未经测试）。Linux 版正在 main 上推进，目前还没有 Linux 下载。
 
 **在 rustyfiles 中打开文件夹和 <kbd>Win</kbd>+<kbd>E</kbd>：** 开启 设置 › 高级 › 设为默认文件管理器。你可以随时关闭它。
 
@@ -359,7 +409,7 @@ cd rustyfiles
 
 </details>
 
-**有问题或建议？** 欢迎到 [Discord](https://discord.gg/K2banZ36zJ) 打个招呼，或访问 [rustyfiles.com](https://rustyfiles.com)。
+**有问题或建议？** 欢迎到 [Discord](https://discord.gg/rustyfiles) 打个招呼，或访问 [rustyfiles.com](https://rustyfiles.com)。
 
 ## 底层原理
 
@@ -373,7 +423,7 @@ cd rustyfiles
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | 搜索（<kbd>Enter</kbd> 同时搜索子文件夹） |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 或 <kbd>F1</kbd> | 命令面板 |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> | 查找你访问过的文件夹，查找标签页 |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>1</kbd> … <kbd>5</kbd> | 详细信息、网格、分栏、卡片、列表 |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>1</kbd> … <kbd>6</kbd> | 详细信息、网格、分栏、卡片、列表、照片 |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>，<kbd>F6</kbd> | 双窗格，切换窗格 |
 | <kbd>Shift</kbd>+<kbd>F5</kbd> / <kbd>Shift</kbd>+<kbd>F6</kbd> | 复制、移动到另一个窗格 |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | 复制（创建副本） |
@@ -397,6 +447,9 @@ cd rustyfiles
 | `crates/rf-core` | 两个平台共享的模型：位置、历史记录、条目、格式 |
 | `crates/rf-archive` | 压缩包操作：浏览、解压、创建、编辑 |
 | `crates/rf-nearby` | Ferry，与 macOS 应用共享 |
+| `crates/rf-convert` | 转换器的核心：什么能变成什么，以及写出 |
+| `crates/rf-launcher` | 安装程序放在应用旁边的小型 `rustyfiles.exe` |
+| `crates/rf-linux` | Linux 版，进行中 |
 | `crates/rf-player` | DirectLook 的视频与音频播放器 |
 | `crates/rustdecoder` | 我们自研的视频引擎，仍在开发中：支持 MP4/MOV 与 MKV/WebM；H.264、HEVC、VP9 和 AV1 通过 D3D11 Video 在显卡上解码，在其测试中与 ffmpeg / dav1d 逐位一致；ProRes 与 DNxHR 在 CPU 上解码；音频以及音视频同步（[设计文档](docs/design/rustdecoder.md)） |
 | `macos/`，`crates/rf-mac` | macOS 应用（AppKit）及其与 Rust 核心之间的桥接 |
@@ -443,7 +496,12 @@ rustyfiles 是使用 AI 编程工具编写的，这一点并不隐瞒。由一�
 
 ## 状态
 
-rustyfiles 还很年轻，其作者每天都用它来代替资源管理器。macOS 应用是同一核心之上的首个测试版，Linux 版将排在其后。欢迎提交错误报告和 Pull Request。
+rustyfiles 还很年轻，其作者每天都用它来代替资源管理器。macOS 应用是同一核心之上的首个测试版，Linux 版正在 main 上成长。欢迎提交错误报告和 Pull Request。
+
+## 媒体报道
+
+- [Windows File Explorer feels boring after switching to this free, open-source file manager](https://www.howtogeek.com/windows-file-explorer-boring-switching-to-free-open-source-file-manager/), How-To Geek, 2026年12月
+- [RustyFiles for Windows 11: File Explorer Alternative Adds Dual Panes, Fast Previews and Malware Warnings](https://windowsforum.com/news/rustyfiles-for-windows-11-file-explorer-alternative-adds-dual-panes-fast-previews-and-malware-warnings.456774/), WindowsForum, 2026年12月
 
 ## 收录情况
 
@@ -452,11 +510,20 @@ rustyfiles 还很年轻，其作者每天都用它来代替资源管理器。mac
 - [Awesome Rust](https://github.com/rust-unofficial/awesome-rust#file-manager)，位于 File manager 分类中
 - [Scoop](https://scoop.sh)，来自其自有的 bucket（参见 [安装](#安装)）
 
+## 贡献者
+
+已有一百多人为 rustyfiles 提交过代码。目前贡献最多的是：[oakawol](https://github.com/oakawol), [denfry](https://github.com/denfry), [ElectroUndead](https://github.com/ElectroUndead), [pham-noah](https://github.com/pham-noah), [MSedgeMC](https://github.com/MSedgeMC), [NKrN2](https://github.com/NKrN2), [jokwa135](https://github.com/jokwa135), [ericplane](https://github.com/ericplane), [EgeKayseri](https://github.com/EgeKayseri), [RightFS](https://github.com/RightFS), [Ruchir317](https://github.com/Ruchir317), [JosueMeserom](https://github.com/JosueMeserom)。
+
+发现安全问题并私下报告、让问题在别人知道之前就得到修复的人：[Ruchir317](https://github.com/Ruchir317), [ericplane](https://github.com/ericplane), [nqt-mnm](https://github.com/nqt-mnm), [Liam-G](https://github.com/Liam-G), [AlvistCruise](https://github.com/AlvistCruise), [pmrochen](https://github.com/pmrochen)。
+
+每一位提交 issue、测试测试版或在 Discord 上帮助他人的人，也都是其中的一员。完整名单见 [GitHub](https://github.com/gelenmedya/rustyfiles/graphs/contributors)。
+
 ## 支持者
 
 rustyfiles 免费，并将一直免费。以下用户通过 [GitHub Sponsors](https://github.com/sponsors/gelenmedya) 和 [Buy Me a Coffee](https://buymeacoffee.com/ozerguzel) 支持它的开发。谢谢！
 
 - [mul0095](https://github.com/mul0095)
+- [nqt-mnm](https://github.com/nqt-mnm)
 
 ## 致谢
 

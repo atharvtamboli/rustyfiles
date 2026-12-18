@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +19,7 @@ pub enum SortKey {
     Tag,
     /// By the folder the item lies in, then its name (results from several folders).
     Path,
-    /// By the sync column's state (online only, here, always here).
+    /// By the sync column's state (online only, here, always here, no state last).
     Sync,
 }
 
@@ -79,6 +80,20 @@ impl SortSpec {
         None
     }
 
+    /// An item with no sync state sorts after every item that has one, in both directions, the
+    /// way an untagged item does in a tag sort (issue 2613).
+    fn sync_none_order(&self, a: &Entry, b: &Entry) -> Option<Ordering> {
+        if self.key != SortKey::Sync {
+            return None;
+        }
+        use crate::sortkeys::SYNC_NONE;
+        match (crate::sortkeys::sync_rank(a) == SYNC_NONE, crate::sortkeys::sync_rank(b) == SYNC_NONE) {
+            (true, false) => Some(Ordering::Greater),
+            (false, true) => Some(Ordering::Less),
+            _ => None,
+        }
+    }
+
     fn directed(&self, ord: Ordering) -> Ordering {
         match self.dir {
             SortDir::Asc => ord,
@@ -92,6 +107,9 @@ impl SortSpec {
         if let Some(o) = self.folder_order(a, b) {
             return o;
         }
+        if let Some(o) = self.sync_none_order(a, b) {
+            return o;
+        }
         let primary = match self.key {
             SortKey::Name | SortKey::Tag | SortKey::Path => Ordering::Equal,
             SortKey::Modified => a.modified_ms.cmp(&b.modified_ms),
@@ -101,6 +119,27 @@ impl SortSpec {
             SortKey::Sync => crate::sortkeys::sync_rank(a).cmp(&crate::sortkeys::sync_rank(b)),
         };
         self.directed(primary.then_with(|| natural_cmp(a.shown(), b.shown())))
+    }
+
+    /// [`compare`](Self::compare) by the key alone, without breaking ties by name: entries the
+    /// key cannot tell apart compare equal, so a second sort can order them (the items inside
+    /// one group of a grouped list, sorted by the column the user picked).
+    pub fn compare_key(&self, a: &Entry, b: &Entry) -> Ordering {
+        if let Some(o) = self.folder_order(a, b) {
+            return o;
+        }
+        if let Some(o) = self.sync_none_order(a, b) {
+            return o;
+        }
+        let primary = match self.key {
+            SortKey::Name | SortKey::Tag | SortKey::Path => natural_cmp(a.shown(), b.shown()),
+            SortKey::Modified => a.modified_ms.cmp(&b.modified_ms),
+            SortKey::Created => a.created_ms.cmp(&b.created_ms),
+            SortKey::Size => a.size.cmp(&b.size),
+            SortKey::Type => a.ext.cmp(&b.ext),
+            SortKey::Sync => crate::sortkeys::sync_rank(a).cmp(&crate::sortkeys::sync_rank(b)),
+        };
+        self.directed(primary)
     }
 
     /// [`compare`](Self::compare) for the keys that sort by a rank made beforehand (one `u32` per
@@ -150,9 +189,146 @@ impl SortSpec {
     }
 }
 
+/// How many keys come after the first one in a sort by several columns (so four columns at most).
+pub const MAX_THEN: usize = 3;
+
+/// The keys that break a tie of the [`SortSpec`]'s own key, in order (Shift+click on more column
+/// headers in Details). A separate small value, not a field of `SortSpec`: that struct is built
+/// by field in the Mac app and elsewhere, and a new field would break those. Only keys an entry
+/// alone can answer are kept (no tag or path: they need ranks made beforehand), each once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub struct SortThen {
+    keys: [Option<(SortKey, SortDir)>; MAX_THEN],
+}
+
+impl SortThen {
+    pub const NONE: SortThen = SortThen { keys: [None; MAX_THEN] };
+
+    /// Builds from a list (a saved layout): keys that cannot be a second key, repeats and the
+    /// ones past the limit are dropped. `first` is the spec's own key, which is never repeated.
+    pub fn from_list(first: SortKey, list: &[(SortKey, SortDir)]) -> SortThen {
+        let mut out = SortThen::NONE;
+        let mut n = 0;
+        for &(k, d) in list {
+            if k.needs_ranks() || k == first || out.position(k).is_some() || n == MAX_THEN {
+                continue;
+            }
+            out.keys[n] = Some((k, d));
+            n += 1;
+        }
+        out
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys[0].is_none()
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.iter().flatten().count()
+    }
+
+    pub fn to_list(&self) -> Vec<(SortKey, SortDir)> {
+        self.keys.iter().flatten().copied().collect()
+    }
+
+    fn position(&self, key: SortKey) -> Option<usize> {
+        self.keys.iter().position(|k| k.is_some_and(|(x, _)| x == key))
+    }
+}
+
+impl SortSpec {
+    /// Where `key` stands in the sort: `Some((0, dir))` for the spec's own key, `Some((1, dir))` for
+    /// the first of `then`, and so on; `None` when it does not sort. The header draws its arrow
+    /// and its number from this.
+    pub fn place_of(&self, then: &SortThen, key: SortKey) -> Option<(usize, SortDir)> {
+        if self.key == key {
+            return Some((0, self.dir));
+        }
+        then.position(key).map(|i| (i + 1, then.keys[i].map_or(SortDir::Asc, |(_, d)| d)))
+    }
+
+    /// Shift+click on a header: a key already sorting flips its direction (the first key too), a new
+    /// one becomes the next key, starting the way a plain click would start it. With the list full
+    /// the last extra key is replaced. A key that cannot be a second key (tag, path) acts as a
+    /// plain click.
+    pub fn shift_toggled(self, then: SortThen, key: SortKey) -> (SortSpec, SortThen) {
+        if key.needs_ranks() || self.key.needs_ranks() {
+            return (self.toggled(key), SortThen::NONE);
+        }
+        if key == self.key {
+            return (Self { dir: self.dir.flip(), ..self }, then);
+        }
+        let mut then = then;
+        if let Some(i) = then.position(key) {
+            then.keys[i] = then.keys[i].map(|(k, d)| (k, d.flip()));
+            return (self, then);
+        }
+        let dir = self.toggled(key).dir;
+        let slot = then.keys.iter().position(|k| k.is_none()).unwrap_or(MAX_THEN - 1);
+        then.keys[slot] = Some((key, dir));
+        (self, then)
+    }
+
+    /// [`compare`](Self::compare) with the keys of `then` breaking ties of the spec's own key, in
+    /// order. Folders-first (or files-first) stays above every key. Entries equal in all keys are
+    /// ordered by name, ascending, so the order is the same on every sort. With `then` empty this
+    /// is `compare`.
+    pub fn compare_then(&self, then: &SortThen, a: &Entry, b: &Entry) -> Ordering {
+        if then.is_empty() {
+            return self.compare(a, b);
+        }
+        let mut o = self.compare_key(a, b);
+        for (key, dir) in then.keys.iter().flatten() {
+            if o != Ordering::Equal {
+                return o;
+            }
+            // (no folder preference here: it was applied by the first comparison)
+            let next = SortSpec { key: *key, dir: *dir, dirs_first: false, files_first: false };
+            o = next.compare_key(a, b);
+        }
+        o.then_with(|| natural_cmp(a.shown(), b.shown()))
+    }
+
+    /// [`sort_indices`](Self::sort_indices) with `then`. For a key that needs ranks the chain is
+    /// not used (see [`shift_toggled`](Self::shift_toggled): such a spec has none).
+    pub fn sort_indices_then(&self, then: &SortThen, entries: &[Entry], idx: &mut [u32]) {
+        if then.is_empty() || self.key.needs_ranks() {
+            return self.sort_indices(entries, idx);
+        }
+        idx.sort_unstable_by(|&x, &y| self.compare_then(then, &entries[x as usize], &entries[y as usize]));
+    }
+}
+
+/// The platform's own order for two characters, once a platform crate has installed it (see
+/// [`set_char_collator`]).
+static COLLATOR: OnceLock<fn(char, char) -> Ordering> = OnceLock::new();
+
+/// Gives name sorting the user's collation for the characters the weights below cannot place: on
+/// a zh-CN Windows that is pinyin (白菜 before 苹果, as Explorer has it), on a Japanese one kana
+/// among themselves. It orders those characters among themselves, never against a character the
+/// weights already place: one source of order per pair, or three names can cycle and
+/// `sort_unstable_by` may panic on a comparison that is not a total order. Installed once at
+/// startup; where no platform installs one (tests, macOS for now) those characters keep code
+/// point order.
+pub fn set_char_collator(collate: fn(char, char) -> Ordering) {
+    let _ = COLLATOR.set(collate);
+}
+
 /// Explorer-like "logical" comparison: case-insensitive, digit runs compared numerically
-/// ("file2" < "file10"). Allocation-free (it runs ~n·log n times when sorting big folders).
+/// ("file2" < "file10"). Allocation-free on the ASCII path, which is the one a big folder takes
+/// ~n·log n times; a character the weights cannot place pays a lookup (the platform's collator
+/// caches its key).
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    natural_cmp_inner(COLLATOR.get().copied(), a, b)
+}
+
+/// [`natural_cmp`] with the collation handed in: a platform crate's tests sort through their own
+/// without installing it for every other test in the process (see the Turkish note below).
+pub fn natural_cmp_with(collate: fn(char, char) -> Ordering, a: &str, b: &str) -> Ordering {
+    natural_cmp_inner(Some(collate), a, b)
+}
+
+fn natural_cmp_inner(collate: Option<fn(char, char) -> Ordering>, a: &str, b: &str) -> Ordering {
     if a.is_ascii() && b.is_ascii() {
         return natural_ascii(a.as_bytes(), b.as_bytes()).then_with(|| a.cmp(b));
     }
@@ -180,6 +356,16 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
                 } else {
                     let (la, lb) = (rank(ca), rank(cb));
                     if la != lb {
+                        // One source of order for this pair: the weights decide every character
+                        // they can place, and the collation only those they cannot, among
+                        // themselves (issue 1071). Asking it about a pair the weights also have
+                        // an opinion on lets the two disagree, and a < b < c < a is not a total
+                        // order — `sort_unstable_by` may panic on one.
+                        if la >= OTHER && lb >= OTHER {
+                            if let Some(order) = locale_order(collate, ca, cb) {
+                                return order;
+                            }
+                        }
                         return la.cmp(&lb);
                     }
                     ai.next();
@@ -188,6 +374,13 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             }
         }
     }
+}
+
+/// The collation's answer for two characters, when it has one to give. Only characters the
+/// weights cannot place reach it (see `rank`), so its order never has to agree with theirs.
+fn locale_order(collate: Option<fn(char, char) -> Ordering>, a: char, b: char) -> Option<Ordering> {
+    let order = collate?(a, b);
+    (order != Ordering::Equal).then_some(order)
 }
 
 fn digit_end(s: &[u8], mut i: usize) -> usize {
@@ -229,6 +422,11 @@ fn natural_ascii(a: &[u8], b: &[u8]) -> Ordering {
 }
 
 static TURKISH: AtomicBool = AtomicBool::new(false);
+
+/// First weight of a character the table above has no place for: every character it can place
+/// sorts below this, so a pair above it is the collation's and a pair straddling it is the
+/// weights' (see `natural_cmp_inner`).
+const OTHER: u32 = 0x10000;
 
 /// Turkish collation: capital `I` is the capital of dotless `ı` (as Explorer sorts on Turkish
 /// Windows). Set once at startup from the user locale.
@@ -307,14 +505,64 @@ pub fn title(s: &str) -> String {
     title_with(s, turkish())
 }
 
-fn title_with(s: &str, turkish: bool) -> String {
-    map_words(s, turkish, |w, tr| {
-        let mut cs = w.chars();
-        match cs.next() {
-            Some(first) => upper_char(first, tr) + &cs.map(|c| lower_char(c, tr)).collect::<String>(),
-            None => String::new(),
+/// The apostrophes a word can keep (straight and curly).
+fn is_apostrophe(c: char) -> bool {
+    matches!(c, '\'' | '\u{2019}')
+}
+
+/// Title Case of one word that may hold apostrophes (issues 1919, 1924): the part after an
+/// apostrophe is only joined to the word when it is a contraction or possessive ending (s, t, d,
+/// m, re, ve, ll, am, i, n), so "Life's" stays "Life's" and "ma'am" is not "Ma'Am". Any other part
+/// starts a new word, which keeps the capital of a name: "O'Brien", "D'Angelo".
+fn title_word(w: &str, tr: bool) -> String {
+    const JOINED: [&str; 10] = ["s", "t", "d", "m", "re", "ve", "ll", "am", "i", "n"];
+    let mut out = String::with_capacity(w.len());
+    let mut rest = w;
+    let mut first = true;
+    loop {
+        let (part, tail) = match rest.find(is_apostrophe) {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, ""),
+        };
+        let joined = !first && JOINED.iter().any(|e| part.eq_ignore_ascii_case(e));
+        let mut cs = part.chars();
+        if joined {
+            out.extend(cs.map(|c| lower_char(c, tr)));
+        } else if let Some(f) = cs.next() {
+            out.push_str(&upper_char(f, tr));
+            out.extend(cs.map(|c| lower_char(c, tr)));
         }
-    })
+        let Some(apos) = tail.chars().next() else { break };
+        out.push(apos);
+        rest = &tail[apos.len_utf8()..];
+        first = false;
+    }
+    out
+}
+
+fn title_with(s: &str, turkish: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        if !word.is_empty() {
+            out.push_str(&title_word(word, turkish && is_turkish_word(word)));
+            word.clear();
+        }
+    };
+    // an apostrophe between two letters belongs to the word, so the part after it can be judged
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_alphanumeric() {
+            word.push(c);
+        } else if is_apostrophe(c) && !word.is_empty() && chars.peek().is_some_and(|n| n.is_alphanumeric()) {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
 }
 
 /// Case-insensitive sort weight of a character (two digits are compared as numbers before this is asked).
@@ -324,7 +572,9 @@ fn title_with(s: &str, turkish: bool) -> String {
 /// - Digits, then letters.
 /// - Latin letters in alphabet order, with the Turkish letters right after their base letter
 ///   (c ç d … g ğ h ı i … o ö p … s ş t u ü v) instead of after `z` by code point.
-/// - Everything else after, by code point.
+/// - Everything else after, by code point — or, where a collation is installed
+///   ([`set_char_collator`]), in the collation's order among themselves. These are the characters
+///   whose place in the alphabet a code point cannot name (Han, kana, accented Latin).
 #[inline]
 fn rank(c: char) -> u32 {
     const LETTERS: u32 = 0x1000;
@@ -346,7 +596,7 @@ fn rank(c: char) -> u32 {
         'ş' => r('s') + 2,
         'ü' => r('u') + 2,
         _ if l.is_ascii() => l as u32,
-        _ => 0x10000 + l as u32,
+        _ => OTHER + l as u32,
     }
 }
 
@@ -386,6 +636,41 @@ mod tests {
     }
 
     #[test]
+    fn the_collation_orders_the_scripts_the_weights_only_know_by_code_point() {
+        // a stand-in for Windows' CompareStringEx: the pinyin order of these four
+        fn pinyin(a: char, b: char) -> Ordering {
+            let weight = |c| match c {
+                '白' => 0,
+                '大' => 1,
+                '电' => 2,
+                '苹' => 3,
+                _ => 4,
+            };
+            weight(a).cmp(&weight(b))
+        }
+        let mut v = vec!["苹果", "白菜", "大米", "电脑"];
+        v.sort_by(|a, b| natural_cmp_with(pinyin, a, b));
+        assert_eq!(v, vec!["白菜", "大米", "电脑", "苹果"]);
+        // without one, the code point order is what it always was
+        let mut w = vec!["苹果", "白菜", "大米", "电脑"];
+        w.sort_by(|a, b| natural_cmp_inner(None, a, b));
+        assert_eq!(w, vec!["大米", "电脑", "白菜", "苹果"]);
+        // and ASCII names never reach it: the fast path answers first
+        fn never(_: char, _: char) -> Ordering {
+            panic!("an ASCII name must not ask the collation")
+        }
+        assert_eq!(natural_cmp_with(never, "file2", "file10"), Ordering::Less);
+        assert_eq!(natural_cmp_with(never, "_test.txt", "1_test.txt"), Ordering::Less);
+        // in a name that mixes the two, only the pairs the weights cannot place are handed over:
+        // a character they place is never compared by the collation, even against one they cannot
+        fn placed(_: char, _: char) -> Ordering {
+            panic!("a character the weights place must not ask the collation")
+        }
+        assert_eq!(natural_cmp_with(placed, "苹.txt", "a.txt"), Ordering::Greater);
+        assert_eq!(natural_cmp_with(placed, "苹.txt", "1.txt"), Ordering::Greater);
+    }
+
+    #[test]
     fn signs_stand_before_digits_and_digits_before_letters() {
         let mut v = vec!["2_test.txt", "a.txt", "1_test.txt", "_test.txt", "~x", "[x]", "9"];
         v.sort_by(|a, b| natural_cmp(a, b));
@@ -396,6 +681,151 @@ mod tests {
         assert_eq!(t, vec!["_ç", "1_ç", "ç"]);
         // inside a name too: a sign against a digit
         assert_eq!(natural_cmp("a_1", "a1"), Ordering::Less);
+    }
+
+    fn e(name: &str, kind: EntryKind, size: u64, modified: i64) -> Entry {
+        Entry::new(name, kind, size, modified, 0, 0)
+    }
+
+    fn order(spec: &SortSpec, then: &SortThen, es: &[Entry]) -> Vec<String> {
+        let mut idx: Vec<u32> = (0..es.len() as u32).collect();
+        spec.sort_indices_then(then, es, &mut idx);
+        idx.iter().map(|&i| es[i as usize].name.to_string()).collect()
+    }
+
+    /// The chain after a sort by size (what most of these tests sort by).
+    fn then_of(list: &[(SortKey, SortDir)]) -> SortThen {
+        SortThen::from_list(SortKey::Size, list)
+    }
+
+    #[test]
+    fn two_keys_the_second_breaks_a_tie_of_the_first() {
+        let es = vec![
+            e("c.txt", EntryKind::File, 5, 1),
+            e("a.txt", EntryKind::File, 9, 1),
+            e("b.txt", EntryKind::File, 5, 1),
+            e("d.txt", EntryKind::File, 1, 1),
+        ];
+        // by size, then by name
+        let spec = SortSpec { key: SortKey::Size, ..SortSpec::default() };
+        assert_eq!(order(&spec, &then_of(&[(SortKey::Name, SortDir::Asc)]), &es), ["d.txt", "b.txt", "c.txt", "a.txt"]);
+        // the second key has its own direction
+        assert_eq!(order(&spec, &then_of(&[(SortKey::Name, SortDir::Desc)]), &es), ["d.txt", "c.txt", "b.txt", "a.txt"]);
+        // the first key's direction does not touch the second
+        let desc = SortSpec { dir: SortDir::Desc, ..spec };
+        assert_eq!(order(&desc, &then_of(&[(SortKey::Name, SortDir::Asc)]), &es), ["a.txt", "b.txt", "c.txt", "d.txt"]);
+    }
+
+    #[test]
+    fn three_keys_go_in_order() {
+        // type, then size (biggest first), then modified (oldest first)
+        let mut es = vec![
+            e("a.png", EntryKind::File, 10, 5),
+            e("b.png", EntryKind::File, 10, 2),
+            e("c.png", EntryKind::File, 30, 9),
+            e("d.doc", EntryKind::File, 1, 1),
+        ];
+        let spec = SortSpec { key: SortKey::Type, ..SortSpec::default() };
+        let then = SortThen::from_list(SortKey::Type, &[(SortKey::Size, SortDir::Desc), (SortKey::Modified, SortDir::Asc)]);
+        assert_eq!(then.len(), 2);
+        assert_eq!(order(&spec, &then, &es), ["d.doc", "c.png", "b.png", "a.png"]);
+        // flip the third key
+        let then = SortThen::from_list(SortKey::Type, &[(SortKey::Size, SortDir::Desc), (SortKey::Modified, SortDir::Desc)]);
+        assert_eq!(order(&spec, &then, &es), ["d.doc", "c.png", "a.png", "b.png"]);
+        es.reverse();
+        assert_eq!(order(&spec, &then, &es), ["d.doc", "c.png", "a.png", "b.png"], "the input order does not matter");
+    }
+
+    #[test]
+    fn entries_equal_in_every_key_are_ordered_by_name_each_time() {
+        let es = vec![e("b", EntryKind::File, 1, 1), e("a", EntryKind::File, 1, 1), e("c", EntryKind::File, 1, 1)];
+        let spec = SortSpec { key: SortKey::Size, dir: SortDir::Desc, ..SortSpec::default() };
+        let then = then_of(&[(SortKey::Modified, SortDir::Desc)]);
+        assert_eq!(order(&spec, &then, &es), ["a", "b", "c"]);
+        let mut rev = es.clone();
+        rev.reverse();
+        assert_eq!(order(&spec, &then, &rev), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn folders_stay_above_every_key() {
+        let es = vec![
+            e("big.bin", EntryKind::File, 100, 1),
+            e("zdir", EntryKind::Dir, 0, 1),
+            e("adir", EntryKind::Dir, 0, 2),
+            e("small.bin", EntryKind::File, 100, 1),
+        ];
+        let spec = SortSpec { key: SortKey::Size, dir: SortDir::Desc, ..SortSpec::default() };
+        let then = then_of(&[(SortKey::Modified, SortDir::Desc), (SortKey::Name, SortDir::Desc)]);
+        // folders by the keys (equal size, newer first), then the files (equal size and date: name, descending)
+        assert_eq!(order(&spec, &then, &es), ["adir", "zdir", "small.bin", "big.bin"]);
+        // files first puts them above, the keys still order each group
+        let files = SortSpec { dirs_first: false, files_first: true, ..spec };
+        assert_eq!(order(&files, &then, &es), ["small.bin", "big.bin", "adir", "zdir"]);
+        // mixed: the keys alone (the files are bigger, so they lead)
+        let mixed = SortSpec { dirs_first: false, ..spec };
+        assert_eq!(order(&mixed, &then, &es), ["small.bin", "big.bin", "adir", "zdir"]);
+    }
+
+    #[test]
+    fn an_empty_chain_sorts_as_the_single_key_does() {
+        let es = vec![e("z", EntryKind::File, 3, 1), e("a", EntryKind::File, 3, 1), e("m", EntryKind::File, 1, 1)];
+        let spec = SortSpec { key: SortKey::Size, dir: SortDir::Desc, ..SortSpec::default() };
+        let mut one: Vec<u32> = (0..3).collect();
+        spec.sort_indices(&es, &mut one);
+        let mut chain: Vec<u32> = (0..3).collect();
+        spec.sort_indices_then(&SortThen::NONE, &es, &mut chain);
+        assert_eq!(one, chain);
+    }
+
+    #[test]
+    fn shift_click_adds_flips_and_a_plain_click_goes_back_to_one() {
+        let spec = SortSpec::default(); // name, ascending
+        // a new column becomes the next key, starting as a plain click would (size: biggest first)
+        let (s, t) = spec.shift_toggled(SortThen::NONE, SortKey::Size);
+        assert_eq!(s, spec);
+        assert_eq!(t.to_list(), vec![(SortKey::Size, SortDir::Desc)]);
+        assert_eq!(s.place_of(&t, SortKey::Name), Some((0, SortDir::Asc)));
+        assert_eq!(s.place_of(&t, SortKey::Size), Some((1, SortDir::Desc)));
+        assert_eq!(s.place_of(&t, SortKey::Type), None);
+        let (s, t) = s.shift_toggled(t, SortKey::Type);
+        assert_eq!(t.to_list(), vec![(SortKey::Size, SortDir::Desc), (SortKey::Type, SortDir::Asc)]);
+        assert_eq!(s.place_of(&t, SortKey::Type), Some((2, SortDir::Asc)));
+        // a key in the list flips; so does the first one, the others stay
+        let (s, t) = s.shift_toggled(t, SortKey::Size);
+        assert_eq!(t.to_list(), vec![(SortKey::Size, SortDir::Asc), (SortKey::Type, SortDir::Asc)]);
+        let (s, t) = s.shift_toggled(t, SortKey::Name);
+        assert_eq!(s.dir, SortDir::Desc);
+        assert_eq!(t.len(), 2);
+        // the list is full: the last extra key is replaced, never a fourth extra
+        let (s, t) = s.shift_toggled(t, SortKey::Modified);
+        assert_eq!(t.len(), 3);
+        let (s, t) = s.shift_toggled(t, SortKey::Created);
+        assert_eq!(t.len(), MAX_THEN);
+        assert_eq!(t.to_list().last(), Some(&(SortKey::Created, SortDir::Desc)));
+        // a plain click is `toggled` and the caller drops the chain
+        assert_eq!(s.toggled(SortKey::Modified).key, SortKey::Modified);
+        // a key that needs ranks cannot be a second key
+        let (s, t) = SortSpec::default().shift_toggled(SortThen::NONE, SortKey::Tag);
+        assert_eq!(s.key, SortKey::Tag);
+        assert!(t.is_empty());
+    }
+
+    #[test]
+    fn a_saved_chain_is_cleaned_when_read() {
+        let list = [
+            (SortKey::Name, SortDir::Desc),  // the first key itself
+            (SortKey::Tag, SortDir::Asc),    // needs ranks
+            (SortKey::Size, SortDir::Desc),
+            (SortKey::Size, SortDir::Asc),   // a repeat
+            (SortKey::Type, SortDir::Asc),
+            (SortKey::Modified, SortDir::Asc),
+            (SortKey::Created, SortDir::Asc), // past the limit
+        ];
+        let t = SortThen::from_list(SortKey::Name, &list);
+        assert_eq!(t.to_list(), vec![(SortKey::Size, SortDir::Desc), (SortKey::Type, SortDir::Asc), (SortKey::Modified, SortDir::Asc)]);
+        // an old file has no chain: it reads as none
+        assert!(SortThen::default().is_empty());
     }
 
     #[test]
@@ -414,5 +844,24 @@ mod tests {
         assert_eq!(idx, vec![1, 2, 0]);
         let s = s.toggled(SortKey::Size);
         assert_eq!(s.dir, SortDir::Asc);
+    }
+
+    /// Issues 1919 and 1924: an apostrophe stays inside the word, so "Life's" is not "Life'S",
+    /// while a name after it keeps its capital ("O'Brien", "D'Angelo").
+    #[test]
+    fn an_apostrophe_keeps_its_word_together_in_title_case() {
+        assert_eq!(title_with("Life's", true), "Life's");
+        assert_eq!(title_with("Life’s", true), "Life’s", "the curly apostrophe too");
+        assert_eq!(title_with("don't we're I'll they've he'd I'm", true), "Don't We're I'll They've He'd I'm");
+        assert_eq!(title_with("O'Brien D'Angelo", true), "O'Brien D'Angelo");
+    }
+
+    /// Issue 1919, the endings the list above does not name yet: "ma'am" is not "Ma'Am".
+    #[test]
+    fn a_short_ending_after_an_apostrophe_stays_lowercase() {
+        assert_eq!(title_with("ma'am hawai'i rock'n'roll", true), "Ma'am Hawai'i Rock'n'Roll");
+        assert_eq!(title_with("MA'AM HAWAI'I", true), "Ma'am Hawai'i", "any case of the source");
+        // a name is still capitalized
+        assert_eq!(title_with("d'angelo o'brien l'oreal", true), "D'Angelo O'Brien L'Oreal");
     }
 }

@@ -35,8 +35,8 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, EnumWindows, GCL_STYLE, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GW_HWNDPREV, GetClassLongPtrW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetPropW, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     MINMAXINFO, SetPropW, WM_GETMINMAXINFO, WM_NCCALCSIZE,
-    HWND_NOTOPMOST, HWND_TOP, IsIconic, IsWindowVisible, SC_CLOSE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos,
-    WINDOWPOS, WM_CLOSE, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WNDPROC, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    HWND_NOTOPMOST, HWND_TOP, IsIconic, IsWindowVisible, SC_CLOSE, SIZE_RESTORED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos,
+    WINDOWPOS, WM_CLOSE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_MOVE, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WNDPROC, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP,
 };
 
@@ -45,6 +45,20 @@ const CS_DROPSHADOW: usize = 0x0002_0000;
 
 fn hwnd_of(h: isize) -> HWND {
     HWND(h as *mut _)
+}
+
+/// Packs a signed `(x, y)` pair into a `WM_MOVE` `lParam` (low word = `x`, high word = `y`, both signed 16-bit).
+fn pack_move_lparam(x: i32, y: i32) -> LPARAM {
+    let lo = (x.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16) as usize;
+    let hi = (y.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16) as usize;
+    LPARAM(((hi << 16) | lo) as isize)
+}
+
+/// Packs a `(width, height)` pair into a `WM_SIZE` `lParam` (low word = `width`, high word = `height`, both unsigned 16-bit).
+fn pack_size_lparam(w: i32, h: i32) -> LPARAM {
+    let lo = (w.clamp(1, u16::MAX as i32) as u16) as usize;
+    let hi = (h.clamp(1, u16::MAX as i32) as u16) as usize;
+    LPARAM(((hi << 16) | lo) as isize)
 }
 
 /// One cover window the procedure knows.
@@ -78,6 +92,11 @@ static RAISED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 fn covers() -> std::sync::MutexGuard<'static, Vec<Cover>> {
     COVERS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Whether this process has cover windows up (our desktop over Explorer's, or as the shell's own).
+pub fn has_covers() -> bool {
+    !covers().is_empty()
 }
 
 /// Whether `hwnd` is a cover window of this process (the dock's full-screen test asks: ours are never a full-screen application).
@@ -146,14 +165,29 @@ fn is_topmost(h: HWND) -> bool {
     unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }
 
+/// The desktop window our cover windows sit directly above: our opt-in shell-mode wallpaper host
+/// (`wallhost::anchor_hwnd()`, which runs only when no desktop shell owns `Progman`), or Explorer's
+/// desktop (`GetShellWindow()`, or the `WorkerW` carrying its `SHELLDLL_DefView` when Explorer split
+/// it for a live wallpaper on Windows 10 / 11 <= 23H2). Read-only.
+fn desktop_anchor() -> Option<isize> {
+    if let Some(host) = super::wallhost::anchor_hwnd() {
+        return Some(host);
+    }
+    let shell = unsafe { GetShellWindow() };
+    if !shell.0.is_null() {
+        return Some(super::wallhost::explorer_desktop_anchor(shell.0 as isize));
+    }
+    None
+}
+
 /// The shell's desktop window and the window directly above it. Read-only.
 pub fn desktop_view() -> Desktop {
-    let shell = unsafe { GetShellWindow() };
-    if shell.0.is_null() {
+    let Some(shell) = desktop_anchor() else {
         return Desktop { window: None, above: None };
-    }
-    let above = unsafe { GetWindow(shell, GW_HWNDPREV) }.ok().filter(|h| !h.0.is_null()).map(|h| Neighbour { hwnd: h.0 as isize, topmost: is_topmost(h) });
-    Desktop { window: Some(shell.0 as isize), above }
+    };
+    let h = hwnd_of(shell);
+    let above = unsafe { GetWindow(h, GW_HWNDPREV) }.ok().filter(|h| !h.0.is_null()).map(|h| Neighbour { hwnd: h.0 as isize, topmost: is_topmost(h) });
+    Desktop { window: Some(shell), above }
 }
 
 unsafe extern "system" fn cover_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -228,6 +262,24 @@ unsafe extern "system" fn cover_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             let _ = unsafe { ScreenToClient(hwnd, &mut p) };
             // (the press is still delivered to the window when the answer is "do not activate")
             return LRESULT(activation::on_mouse_activate((p.x, p.y), &hot, known).reply());
+        }
+        WM_DPICHANGED => {
+            // The toolkit updates its scale factor on `WM_DPICHANGED` and calls `SetWindowPos` expecting Windows to reply with
+            // `WM_MOVE` and `WM_SIZE` so it can recompute its logical origin and size. Because `WM_WINDOWPOSCHANGING` above pins
+            // this cover window to its monitor's physical rectangle (`want`), the outer rectangle does not change and Windows skips
+            // both messages, leaving the toolkit's logical origin scaled by the previous monitor's DPI (issue 3209: context menus
+            // opened on a secondary mixed-DPI monitor shifted off the cursor). Replay `WM_MOVE` and `WM_SIZE` with the pinned
+            // rectangle right after the toolkit has stored the new scale factor.
+            let prev_proc = unsafe { std::mem::transmute::<isize, WNDPROC>(prev) };
+            let r = unsafe { CallWindowProcW(prev_proc, hwnd, msg, wp, lp) };
+            let want = covers().iter().find(|c| c.hwnd == key).and_then(|c| c.want);
+            if let Some(want) = want {
+                unsafe {
+                    let _ = CallWindowProcW(prev_proc, hwnd, WM_MOVE, WPARAM(0), pack_move_lparam(want.left, want.top));
+                    let _ = CallWindowProcW(prev_proc, hwnd, WM_SIZE, WPARAM(SIZE_RESTORED as usize), pack_size_lparam(want.width(), want.height()));
+                }
+            }
+            return r;
         }
         // Alt+F4 on the desktop closes nothing (the toolkit would close the window and with it the desktop)
         WM_CLOSE => return LRESULT(0),
@@ -392,8 +444,7 @@ pub fn reinsert_if_needed() -> bool {
         }
         return false;
     }
-    let desktop = unsafe { GetShellWindow() };
-    let d = (!desktop.0.is_null()).then_some(desktop.0 as isize);
+    let d = desktop_anchor();
     // (a corner patch stands directly above its own cover window, so between two covers: it is not "something that came between")
     let order: Vec<isize> = visible_order().into_iter().filter(|h| !super::cornerpatch::is_patch(*h)).collect();
     if zorder::is_in_place(&order, &mine, d) {
@@ -405,10 +456,23 @@ pub fn reinsert_if_needed() -> bool {
 
 /// Asks every cover window to go to the top; the procedure puts it where it belongs (or, while Show Desktop is on, at the top).
 pub fn reinsert_all() {
-    for h in all() {
+    let raised = RAISED.load(Ordering::Relaxed);
+    if !raised {
+        // Lower our shell-mode wallpaper host first so covers re-anchor directly above it at HWND_BOTTOM.
+        super::wallhost::sync_zorder(false, None);
+    }
+    let mine = all();
+    for &h in &mine {
         unsafe {
             let _ = SetWindowPos(hwnd_of(h), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         }
+    }
+    if raised && !mine.is_empty() {
+        // During Show Desktop keep the shell-mode wallpaper host directly behind the lowest cover window
+        // so live wallpapers stay visible under the icons above any non-minimizable app window.
+        let order = visible_order();
+        let lowest = order.iter().rev().copied().find(|h| mine.contains(h)).or_else(|| mine.first().copied());
+        super::wallhost::sync_zorder(true, lowest);
     }
 }
 
@@ -597,5 +661,21 @@ mod tests {
         let order = visible_order();
         assert!(!order.is_empty());
         let _ = desktop_view();
+    }
+
+    #[test]
+    fn move_and_size_lparams_round_trip_signed_and_unsigned_coordinates() {
+        for (x, y) in [(0, 0), (2560, 0), (-1920, -720), (3840, -1080)] {
+            let lp = pack_move_lparam(x, y);
+            let got_x = (lp.0 & 0xFFFF) as i16 as i32;
+            let got_y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+            assert_eq!((got_x, got_y), (x, y));
+        }
+        for (w, h) in [(1920, 1079), (3840, 2159), (0, -5)] {
+            let lp = pack_size_lparam(w, h);
+            let got_w = (lp.0 & 0xFFFF) as u16 as i32;
+            let got_h = ((lp.0 >> 16) & 0xFFFF) as u16 as i32;
+            assert_eq!((got_w, got_h), (w.max(1), h.max(1)));
+        }
     }
 }

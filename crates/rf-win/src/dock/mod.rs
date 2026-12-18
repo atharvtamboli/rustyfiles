@@ -12,6 +12,7 @@
 //! | `hover` | the dock's slots and the icon hit test along it (the grow itself is `magnify`) | all of it |
 //! | `clock` | the right island's two lines for a time and the user's locale patterns | formatting |
 //! | `corners` | the screen's bottom corners as click targets (Start, Show desktop): when they are wanted, where they lie, their windows | the rules |
+//! | `gaps` | the room between the islands, and between them and the screen's edge, as a right-click target for the Dock's menu (a setting, off by default): where the gaps lie, their windows, when they let a drag through | the rectangles, what a held button does |
 //! | `calendar` | the clock panel's month grid (six rows, the user's first day of the week), the Turkish and English names, how the keys move through it | all of it |
 //! | `model` | pinned + running apps merged in the taskbar's order, the places, the click decision | all of it |
 //! | `pins` | the taskbar's pinned apps, read-only (pin folder + `Taskband\Favorites` order); which pins are alive, moved to a newer install, or dead | the order, the fate rules |
@@ -19,6 +20,7 @@
 //! | `icons` | one bitmap with alpha at an exact size for a program, a packaged app, a shell place, a window | the resampling |
 //! | `iconpick` | which picture a dock icon starts from and the sizes it is kept at: the size needed (rest x peak x monitor scale x dock size), the kept sizes, the package logo file or the icon frame to take | all of it |
 //! | `iconload` | the loader: a package's own logo files, a program's icon frame by frame, the shell, a window's icon last; one resampled picture per kept size | the order, the group directory |
+//! | `icon_shadow` | the soft black layer drawn under an icon so a light icon shows on light glass: the icon's alpha moved down, blurred, at 35 % | all of it |
 //! | `resample` | Lanczos-3 on premultiplied colour and the colour bleed into transparent pixels | all of it |
 //! | `island` | turns a GPUI window into an island, places it, shows / hides it | the style bits |
 //! | `system` | primary monitor, the toolbar band, a hidden window that hears about display / DPI / theme / full-screen changes | the placement area |
@@ -40,6 +42,7 @@
 //! | `winops` | a window's title, minimised or not, a posted request to close it | - |
 //! | `tray_order` | the tray strip's order and hidden set (`tray-order.json`): an icon is known by its GUID or its program and id, never by its tip; the file form | all of it |
 //! | `tray_strip` | the tray strip and its overflow panel: how many cells fit, where each lies, where a dragged icon lands, which click a pointer or key means, the keyboard's walk | all of it |
+//! | `lang_hint` | the input language shown where the user types when it was switched: a switch told from a focus change, the caret (Win32, then the one magnifiers get), where the sign goes, its fade | the rules, the placing |
 //! | `tray_tip` | a tray icon's tooltip: the 400 ms dwell, swap and close rules, the text's cleaning, its window's size and place | all of it |
 //! | `size_live` | the dock's size as a slider value (%75 to %150): the range, old names and numbers, the percent text, the message the settings window sends while it is dragged, what a drag redoes and what waits for the release, the dock's once-a-frame pacing | all of it |
 //! | `size` | the dock's size setting: the four sizes (0.85, 1.0, 1.2, 1.4) and the one product, the monitor's scale times the size, that every pure layout function takes in place of the monitor's scale | all of it |
@@ -75,7 +78,9 @@
 
 pub mod appmenu;
 pub mod attention;
+pub mod badges;
 pub mod band;
+pub mod band_backdrop;
 pub mod calendar;
 pub mod clock;
 pub mod corners;
@@ -83,17 +88,24 @@ pub mod covered;
 pub mod dragkeys;
 pub mod empty_spot;
 pub mod fullscreen;
+pub mod gaps;
+pub mod ghost;
 pub mod grow;
+pub mod hyperfloat;
+pub mod hyperisland;
 pub mod grow_panels;
 pub mod hit;
 pub mod hover;
+pub mod icon_shadow;
 pub mod iconload;
 pub mod iconpick;
 pub mod icons;
 pub mod identity;
 pub mod island;
+pub mod lang_hint;
 pub mod launch;
 pub mod layout;
+pub mod linkicon;
 pub mod magnify;
 pub mod model;
 pub mod monitors;
@@ -102,6 +114,7 @@ pub mod panel;
 pub mod pinorder;
 pub mod pins;
 pub mod preview;
+pub mod recents;
 pub mod power;
 pub mod resample;
 pub mod startapps;
@@ -130,18 +143,53 @@ pub mod winops;
 pub mod zoomwatch;
 
 pub use layout::{Islands, Rect, Widths};
-pub use model::{ClickAction, DockApp, DockItem, IconSource, Launch, PinnedApp, Place};
+pub use model::{ClickAction, DockApp, DockItem, HiddenPlaces, IconSource, Launch, PinnedApp, Place};
 pub use system::{DockSystem, MonitorInfo, SystemEvent, primary_monitor};
 
 /// The window in front for the click decision: its root owner (a dialog of an app counts as that app being in front), 0 when none.
+///
+/// A window another program has embedded into itself (`SetParent`, as WeChat does with an article view) answers `GA_ROOTOWNER` with
+/// itself - its `GetParent` is null although it is in another's parent chain - while `GA_ROOT` follows that chain to the host. The host
+/// is the app that is in front: without this the dock lit no app for a moment when WeChat embedded a page and the page took the focus
+/// (issue: the front indicator went out and came back; Windows' taskbar does not blink there).
 pub fn foreground_root() -> isize {
-    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor, GetForegroundWindow};
+    root_in_front(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }).0 as isize
+}
+
+/// [`foreground_root`] as a function of the window in front, with its root owner and root read: [`choose_root`] decides.
+fn root_in_front(fg: windows::Win32::Foundation::HWND) -> windows::Win32::Foundation::HWND {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GA_ROOTOWNER, GetAncestor};
     unsafe {
-        let fg = GetForegroundWindow();
         if fg.0.is_null() {
-            return 0;
+            return fg;
         }
-        let root = GetAncestor(fg, GA_ROOTOWNER);
-        (if root.0.is_null() { fg } else { root }).0 as isize
+        choose_root(fg, GetAncestor(fg, GA_ROOTOWNER), GetAncestor(fg, GA_ROOT))
+    }
+}
+
+/// The window that stands for the one in front, from its root owner and its root. Pure.
+fn choose_root(fg: windows::Win32::Foundation::HWND, owner: windows::Win32::Foundation::HWND, root: windows::Win32::Foundation::HWND) -> windows::Win32::Foundation::HWND {
+    let owner = if owner.0.is_null() { fg } else { owner };
+    let root = if root.0.is_null() { fg } else { root };
+    // (an owned dialog's root owner is its app and its root itself: keep the owner; only an ownerless window that is in a parent chain
+    // answers itself as root owner and another window as root)
+    if owner == fg && root != fg { root } else { owner }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_root;
+    use windows::Win32::Foundation::HWND;
+
+    fn h(n: isize) -> HWND {
+        HWND(n as *mut _)
+    }
+
+    #[test]
+    fn the_window_in_front_is_its_root_owner_or_the_window_it_is_embedded_in() {
+        assert_eq!(choose_root(h(1), h(1), h(1)), h(1), "a plain window stands for itself");
+        assert_eq!(choose_root(h(2), h(1), h(2)), h(1), "a dialog stands for the app that owns it");
+        assert_eq!(choose_root(h(2), h(2), h(1)), h(1), "an embedded view stands for the window that hosts it");
+        assert_eq!(choose_root(h(0), h(0), h(0)), h(0), "nothing in front");
     }
 }

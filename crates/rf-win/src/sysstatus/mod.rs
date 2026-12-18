@@ -23,7 +23,8 @@
 //!
 //! Nothing here changes a setting by itself: the writes (`audio::set_volume`, `audio::set_muted`, `media::Transport`,
 //! `brightness::Screens::set`, `audio::set_default_output`, the microphone's three, `radio::set`, `wifi::connect`, `wifi::connect_with_password`,
-//! `wifi::disconnect`, `toggles::set_dark`, `toggles::set_awake`, `toggles::set_power_mode`, `btaudio::set_connected`, `appvolume::set_mixer_level`)
+//! `wifi::disconnect`, `toggles::set_dark`, `toggles::set_awake`, `toggles::set_power_mode`, `btaudio::set_connected`, `appvolume::set_mixer_level`,
+//! `appvolume::set_device_level`)
 //! are called only as the direct result of the user's click or drag in the panel.
 //!
 //! COM: the audio, WinRT and brightness threads are initialised as MTA (what these APIs and their callbacks want). None of them is
@@ -33,6 +34,7 @@ pub mod audio;
 pub mod bluetooth;
 pub mod brightness;
 pub mod btaudio;
+pub mod hyperwatch;
 pub mod media;
 pub mod network;
 pub mod inuse;
@@ -91,6 +93,11 @@ impl<T: Clone + PartialEq + Send + 'static> Hub<T> {
     /// What was published last (`None` before the first reading).
     pub fn latest(&self) -> Option<T> {
         self.0.inner.lock().latest.clone()
+    }
+
+    /// Drops the cached reading when no OS listener stays active, so a later subscriber never gets a stale snapshot.
+    pub(crate) fn clear(&self) {
+        self.0.inner.lock().latest = None;
     }
 
     /// Follows the hub: `callback` is called with the latest value at once (when there is one) and at every change after it, from

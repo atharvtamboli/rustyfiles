@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use std::time::Instant;
 
 use rf_win::dock::layout::radius;
-use rf_win::glass::{GlassOptions, GlassState, Shadow};
+use rf_win::glass::{GlassEffects, GlassOptions, GlassState, Shadow};
 
 use super::look::Palette;
 use super::tone::Tone;
@@ -64,6 +64,16 @@ pub struct IslandGlass {
     /// The dock's "solid background" (`look::plain`): no glass at all, the island paints its own opaque fill. Apart from `hidden`, which
     /// the magnification switches on and off.
     plain: bool,
+    /// When dock opacity is explicitly set to 0%, suppress the glass shape so the island is completely clear.
+    opacity_zero: bool,
+    /// Handed off to the unified maximised-dock glass bar (`band_backdrop.rs`): the island draws neither glass nor fallback fill while
+    /// absorbed into the merged bar, independent of panel `hidden` and `plain`.
+    merged: bool,
+    /// Active per-corner radii, per-edge rim fade, and progressive wipe clip rectangle (`band_backdrop.rs`).
+    effects: GlassEffects,
+    /// Tone override while a capture-excluded frosted backdrop (`Style::Blur`) covers this island (`Some(dark)` locks to the
+    /// bar's theme; `None` restores adaptive `backdrop_luma` polling, issue 1065).
+    backdrop_dark: Option<bool>,
 }
 
 /// Settings › Dock: the glass's tone follows what is behind it (`Settings::dock_adaptive_tone`, on by default). Set by the host when
@@ -80,7 +90,7 @@ fn adaptive() -> bool {
 
 impl IslandGlass {
     pub fn new() -> IslandGlass {
-        IslandGlass { hwnd: 0, machine: Machine::default(), tone: Tone::new(true), scale: 1.0, shape: NO_SHAPE, sent_dark: true, sent_radius: rf_win::dock::layout::DEFAULT_RADIUS, attached: false, hidden: false, plain: super::look::plain() }
+        IslandGlass { hwnd: 0, machine: Machine::default(), tone: Tone::new(true), scale: 1.0, shape: NO_SHAPE, sent_dark: true, sent_radius: rf_win::dock::layout::DEFAULT_RADIUS, attached: false, hidden: false, plain: super::look::plain(), opacity_zero: super::look::opacity() == Some(0), merged: false, effects: GlassEffects::default(), backdrop_dark: None }
     }
 
     /// Puts the glass away (`true`) or back: the engine is told at once, and only when something differs. The remembered shape is
@@ -101,13 +111,81 @@ impl IslandGlass {
             return;
         }
         self.plain = plain;
-        if self.attached {
+        // A solid island lets go of the glass engine altogether: a window the engine holds is kept out of the screen capture
+        // (`WDA_EXCLUDEFROMCAPTURE` where the capture session has no exclusion list), so the dock would be missing from screen sharing,
+        // recordings and screenshots although it draws no glass.
+        if plain {
+            self.release();
+        } else if self.hwnd != 0 && !self.attached {
+            self.machine = Machine::default();
+            self.attach(now_ms());
+        } else if self.attached {
             rf_win::glass::set_options(self.hwnd, self.engine_options());
         }
     }
 
     pub fn plain(&self) -> bool {
         self.plain
+    }
+
+    pub fn set_opacity_zero(&mut self, zero: bool) {
+        if zero == self.opacity_zero {
+            return;
+        }
+        self.opacity_zero = zero;
+        if self.attached {
+            rf_win::glass::set_options(self.hwnd, self.engine_options());
+        }
+    }
+
+    pub fn opacity_zero(&self) -> bool {
+        self.opacity_zero
+    }
+
+    /// Hand-off to the unified merged backdrop bar (`true`) or back (`false`). Returns `true` when the state actually changed.
+    pub fn set_merged(&mut self, merged: bool) -> bool {
+        if merged == self.merged {
+            return false;
+        }
+        self.merged = merged;
+        if self.attached {
+            rf_win::glass::set_options(self.hwnd, self.engine_options());
+        }
+        true
+    }
+
+    pub fn merged(&self) -> bool {
+        self.merged
+    }
+
+    /// Updates per-corner radii, per-edge rim dissolve, and progressive clip rect on the cheap GPU path.
+    pub fn set_effects(&mut self, effects: GlassEffects) {
+        if effects == self.effects {
+            return;
+        }
+        self.effects = effects;
+        if self.attached {
+            rf_win::glass::set_effects(self.hwnd, effects);
+        }
+    }
+
+    /// Locks the island's tone and glass tint to `Some(dark)` while `Style::Blur` covers it, or clears (`None`) and
+    /// immediately re-evaluates adaptive tone smoothly. Returns `true` when the target tone changed.
+    pub fn set_backdrop_dark(&mut self, dark: Option<bool>, now_ms: u64) -> bool {
+        if dark == self.backdrop_dark {
+            return false;
+        }
+        self.backdrop_dark = dark;
+        match dark {
+            Some(d) => {
+                let changed = self.tone.set_forced(d, now_ms);
+                if changed {
+                    self.send_tint();
+                }
+                changed
+            }
+            None => self.poll_tone(now_ms),
+        }
     }
 
     /// The window handle (0 before [`IslandGlass::start`]).
@@ -119,7 +197,7 @@ impl IslandGlass {
     /// tint (`poll_tone`, `sync`) and the shape (`set_shape`) change the SAME options value: every change of one is sent with the
     /// current value of the other, so neither can undo the other.
     fn engine_options(&self) -> GlassOptions {
-        options(self.sent_dark, self.scale, if self.hidden || self.plain { NO_SHAPE } else { self.shape })
+        options(self.sent_dark, self.scale, if self.hidden || self.plain || self.merged || self.opacity_zero { NO_SHAPE } else { self.shape })
     }
 
     /// Where the glass is in the window (device px: x, y, w, h). Before the glass runs this is only remembered (it is what the glass
@@ -131,7 +209,7 @@ impl IslandGlass {
             return;
         }
         self.shape = shape;
-        if self.attached && !self.hidden && !self.plain {
+        if self.attached && !self.hidden && !self.plain && !self.merged && !self.opacity_zero {
             rf_win::glass::set_options(self.hwnd, self.engine_options());
         }
     }
@@ -147,7 +225,7 @@ impl IslandGlass {
     }
 
     pub fn settled(&self) -> bool {
-        self.machine.settled()
+        self.opacity_zero || self.machine.settled()
     }
 
     /// The colours the island paints with at `now_ms`: the system's while the glass is not running, otherwise those that suit what
@@ -170,6 +248,13 @@ impl IslandGlass {
     /// Looks at how bright the backdrop is (a few times a second, from the host) and moves the foreground and the glass tint if the
     /// page behind went across a line. True when the island has to be drawn again; false and nothing else when nothing changed.
     pub fn poll_tone(&mut self, now_ms: u64) -> bool {
+        if let Some(dark) = self.backdrop_dark {
+            let changed = self.tone.set_forced(dark, now_ms);
+            if changed {
+                self.send_tint();
+            }
+            return changed;
+        }
         // (the setting is off: the theme decides, as without glass; issue 388)
         if !adaptive() {
             let changed = self.tone.feed(None, now_ms);
@@ -178,9 +263,16 @@ impl IslandGlass {
             }
             return changed;
         }
-        // a glass that is put away measures nothing (it has no area): the tone stays as it was until the glass is back
-        if self.hidden {
+        // a glass that is put away or merged measures nothing (it has no area): the tone stays as it was until the glass is back
+        if self.hidden || self.merged {
             return false;
+        }
+        if self.opacity_zero {
+            let changed = self.tone.feed(None, now_ms);
+            if changed {
+                self.send_tint();
+            }
+            return changed;
         }
         // a glass that is not running measures nothing: the system's theme decides, as for the fallback fill
         let luma = if self.attached && !self.machine.fallback() { rf_win::glass::backdrop_luma(self.hwnd) } else { None };
@@ -204,24 +296,35 @@ impl IslandGlass {
     pub fn start(&mut self, hwnd: isize, dark: bool, scale: f32, now_ms: u64) {
         self.hwnd = hwnd;
         self.tone = Tone::new(dark);
+        if let Some(forced) = self.backdrop_dark {
+            self.tone.set_forced(forced, now_ms);
+        }
         self.scale = scale;
         self.machine = Machine::default();
         self.attach(now_ms);
     }
 
     fn attach(&mut self, now_ms: u64) {
-        // No glass on a Windows without materials (before Windows 11 22H2, `settings::materials_available`): the island paints its own
-        // fill, opaque there (`look::fallback_fill`). On Windows 10 the glass has to read the screen by Desktop Duplication, and the
-        // first report from there (issue 26) was islands that went black now and then; the windows and menus are plain there already.
-        if self.hwnd == 0 || !crate::settings::materials_available() {
+        // the solid background has no glass: the engine is not even told about the window (see `set_plain`)
+        if self.plain {
+            return;
+        }
+        // HyperGlass draws itself via DirectComposition + Desktop Duplication on Windows 10 rather than Windows 11's
+        // `DWMWA_SYSTEMBACKDROP_TYPE` (`settings::materials_available`), so gate it on `glass_available` instead.
+        // Users who prefer a solid dock still have Settings > Dock > "Solid background" (`look::plain`), and any
+        // capture failure falls back to `look::fallback_fill` via `Machine`.
+        if self.hwnd == 0 || !crate::settings::glass_available() {
             self.machine.attach_failed(now_ms);
             return;
         }
         let dark = self.tone.glass_dark();
-        if rf_win::glass::attach_with(self.hwnd, options(dark, self.scale, if self.hidden { NO_SHAPE } else { self.shape })) {
+        if rf_win::glass::attach_with(self.hwnd, options(dark, self.scale, if self.hidden || self.plain || self.merged || self.opacity_zero { NO_SHAPE } else { self.shape })) {
             self.sent_dark = dark;
             self.sent_radius = rf_win::dock::layout::radius();
             self.attached = true;
+            if self.effects != GlassEffects::default() {
+                rf_win::glass::set_effects(self.hwnd, self.effects);
+            }
         } else {
             let why = match rf_win::glass::state(self.hwnd) {
                 GlassState::Failed(why) => why,
@@ -238,7 +341,8 @@ impl IslandGlass {
     pub fn sync(&mut self, dark: bool, scale: f32, now_ms: u64) {
         let scale_changed = (scale - self.scale).abs() > 0.001;
         self.scale = scale;
-        let known = adaptive() && self.attached && !self.machine.fallback() && rf_win::glass::backdrop_luma(self.hwnd).is_some();
+        let known = self.backdrop_dark.is_some()
+            || (adaptive() && self.attached && !self.machine.fallback() && rf_win::glass::backdrop_luma(self.hwnd).is_some());
         self.tone.set_system(dark, known, now_ms);
         if !self.attached {
             return;
@@ -410,5 +514,54 @@ mod tests {
         assert!(!g.tick(10), "nothing changes");
         g.release();
         g.release();
+    }
+
+    #[test]
+    fn backdrop_dark_locks_tone_across_poll_and_sync_then_eases_back_to_system() {
+        let mut g = IslandGlass::new();
+        g.start(0, true, 1.0, 0);
+        assert!(g.dark());
+        assert_eq!(g.palette(0).mix, 0.0);
+
+        // locking to light overrides the dark system tone and eases smoothly
+        assert!(g.set_backdrop_dark(Some(false), 1_000));
+        assert!(!g.dark());
+        assert_eq!(g.palette(1_000).mix, 0.0);
+        assert!(!g.tone_settled(1_150));
+        assert!((g.palette(1_150).mix - 0.5).abs() < 1e-6);
+        assert_eq!(g.palette(1_300).mix, 1.0);
+        assert!(g.tone_settled(1_300));
+        assert!(!g.set_backdrop_dark(Some(false), 1_400), "same override is a no-op");
+
+        // poll_tone stays locked while backdrop_dark is Some
+        assert!(!g.poll_tone(1_500));
+        assert!(!g.dark());
+        assert_eq!(g.palette(1_500).mix, 1.0);
+
+        // switch lock to dark, then sync a new light system theme: the lock holds while the theme is recorded
+        assert!(g.set_backdrop_dark(Some(true), 2_000));
+        assert!(g.dark());
+        assert_eq!(g.palette(2_300).mix, 0.0);
+        g.sync(false, 1.0, 2_500);
+        assert!(g.dark(), "sync must not break an active backdrop_dark lock");
+        assert_eq!(g.palette(2_500).mix, 0.0);
+        assert!(g.tone_settled(2_500));
+        assert!(!g.poll_tone(2_600));
+        assert!(g.dark());
+
+        // clearing the lock eases smoothly back to the recorded light system theme (no live glass attached)
+        assert!(g.set_backdrop_dark(None, 3_000));
+        assert!(!g.dark());
+        assert_eq!(g.palette(3_000).mix, 0.0);
+        assert!(!g.tone_settled(3_150));
+        assert!((g.palette(3_150).mix - 0.5).abs() < 1e-6);
+        assert_eq!(g.palette(3_300).mix, 1.0);
+        assert!(g.tone_settled(3_300));
+        assert!(!g.set_backdrop_dark(None, 3_400));
+
+        // a pre-set backdrop_dark lock survives start()
+        g.set_backdrop_dark(Some(false), 4_000);
+        g.start(0, true, 1.0, 5_000);
+        assert!(!g.dark());
     }
 }

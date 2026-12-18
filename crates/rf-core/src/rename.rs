@@ -62,25 +62,36 @@ impl RenameSpec {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RenameError {
-    #[error("Ad boş olamaz")]
     Empty,
-    #[error("Geçersiz karakter: < > : \" / \\ | ? * veya denetim karakteri")]
     InvalidChars,
-    #[error("Ad nokta veya boşlukla bitemez")]
     TrailingDotSpace,
-    #[error("Ayrılmış Windows adı")]
     Reserved,
-    #[error("Ad çok uzun")]
     TooLong,
-    #[error("Aynı ada çıkan başka bir öğe var")]
     Duplicate,
-    #[error("Klasörde bu ada sahip başka bir öğe var")]
     Exists,
-    #[error("Geçersiz düzenli ifade: {0}")]
     BadRegex(String),
 }
+
+// Written by hand, not with thiserror, so that each text goes through the user's language (issue 1225).
+impl std::fmt::Display for RenameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::tr::tr;
+        match self {
+            RenameError::Empty => f.write_str(tr("Ad boş olamaz")),
+            RenameError::InvalidChars => f.write_str(tr("Geçersiz karakter: < > : \" / \\ | ? * veya denetim karakteri")),
+            RenameError::TrailingDotSpace => f.write_str(tr("Ad nokta veya boşlukla bitemez")),
+            RenameError::Reserved => f.write_str(tr("Ayrılmış Windows adı")),
+            RenameError::TooLong => f.write_str(tr("Ad çok uzun")),
+            RenameError::Duplicate => f.write_str(tr("Aynı ada çıkan başka bir öğe var")),
+            RenameError::Exists => f.write_str(tr("Klasörde bu ada sahip başka bir öğe var")),
+            RenameError::BadRegex(e) => f.write_str(&tr("Geçersiz düzenli ifade: {error}").replace("{error}", e)),
+        }
+    }
+}
+
+impl std::error::Error for RenameError {}
 
 /// (stem, ext-with-dot). A leading dot alone (".gitignore") is not an extension.
 pub fn split_ext(name: &str, is_dir: bool) -> (&str, &str) {
@@ -91,6 +102,21 @@ pub fn split_ext(name: &str, is_dir: bool) -> (&str, &str) {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name, ""),
     }
+}
+
+/// Extensions Windows Explorer marks `NeverShowExt` (shortcuts).
+pub const SHORTCUT_EXTENSIONS: [&str; 4] = ["lnk", "url", "pif", "appref-ms"];
+
+/// Whether `ext` (with or without a leading dot) is a shortcut extension.
+pub fn is_shortcut_ext(ext: &str) -> bool {
+    let ext = ext.strip_prefix('.').unwrap_or(ext);
+    SHORTCUT_EXTENSIONS.iter().any(|s| ext.eq_ignore_ascii_case(s))
+}
+
+/// Whether `name` ends in a shortcut extension (leading-dot-only names like `".lnk"` are false).
+pub fn has_shortcut_ext(name: &str) -> bool {
+    let (_, ext) = split_ext(name, false);
+    is_shortcut_ext(ext)
 }
 
 fn title_case(s: &str) -> String {
@@ -160,6 +186,30 @@ const RESERVED: [&str; 22] = [
 ];
 
 /// Validates a single file name against Windows rules.
+/// File Explorer's rule for several items renamed to one name (discussion 1214): when every new name is the same, they become
+/// "name (1)", "name (2)", ... in order, the number before the extension ("photo (2).jpg"). `None` when the names differ (a pattern
+/// made them different already) or there is only one. `taken` says whether a name is used by another item of the folder (compared
+/// without case); such a number is skipped, as Explorer skips it.
+pub fn number_same_names(names: &[String], taken: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    if names.len() < 2 || names[0].is_empty() || names.iter().any(|n| n.to_lowercase() != names[0].to_lowercase()) {
+        return None;
+    }
+    let (stem, ext) = match names[0].rfind('.') {
+        Some(i) if i > 0 => (&names[0][..i], &names[0][i..]),
+        _ => (names[0].as_str(), ""),
+    };
+    let mut out = Vec::with_capacity(names.len());
+    let mut n = 1u32;
+    while out.len() < names.len() {
+        let candidate = format!("{stem} ({n}){ext}");
+        n += 1;
+        if !taken(&candidate) {
+            out.push(candidate);
+        }
+    }
+    Some(out)
+}
+
 pub fn validate(name: &str) -> Result<(), RenameError> {
     if name.trim().is_empty() {
         return Err(RenameError::Empty);
@@ -174,7 +224,8 @@ pub fn validate(name: &str) -> Result<(), RenameError> {
     if RESERVED.contains(&base.as_str()) {
         return Err(RenameError::Reserved);
     }
-    if name.chars().count() > 255 {
+    // Windows counts a name in UTF-16 units, not characters: 128 emoji are 256 units and cannot be made.
+    if name.encode_utf16().count() > 255 {
         return Err(RenameError::TooLong);
     }
     Ok(())
@@ -405,6 +456,20 @@ pub fn fill_tokens(text: &str, n: i64, modified_ms: i64, created_ms: i64) -> Str
 
 #[cfg(test)]
 mod tests {
+    /// Discussion 1214: several items renamed to one name are numbered as File Explorer numbers them.
+    #[test]
+    fn several_items_renamed_to_one_name_are_numbered() {
+        let same = vec!["Holiday".to_string(); 3];
+        assert_eq!(super::number_same_names(&same, |_| false).unwrap(), ["Holiday (1)", "Holiday (2)", "Holiday (3)"]);
+        let with_ext = vec!["photo.jpg".to_string(), "PHOTO.jpg".to_string()];
+        assert_eq!(super::number_same_names(&with_ext, |_| false).unwrap(), ["photo (1).jpg", "photo (2).jpg"]);
+        // a number another item of the folder already has is skipped
+        assert_eq!(super::number_same_names(&same[..2], |n| n == "Holiday (1)").unwrap(), ["Holiday (2)", "Holiday (3)"]);
+        assert!(super::number_same_names(&["a".to_string(), "b".to_string()], |_| false).is_none(), "different names stay");
+        assert!(super::number_same_names(&["a".to_string()], |_| false).is_none(), "one item stays");
+        assert_eq!(super::number_same_names(&vec![".env".to_string(); 2], |_| false).unwrap(), [".env (1)", ".env (2)"]);
+    }
+
     /// Issue 370's own examples, and the rest of the characters.
     #[test]
     fn a_name_with_characters_windows_refuses_is_tidied_as_written() {
@@ -560,6 +625,16 @@ mod tests {
         assert_eq!(compute(&items(&["a"]), &s)[0], Err(RenameError::Exists));
     }
 
+    /// Windows limits a name to 255 UTF-16 units, not 255 characters: 128 emoji are 256 units and
+    /// cannot be made, though they are only 128 characters. The organizer already counts units.
+    #[test]
+    fn a_name_too_long_in_utf16_units_is_refused() {
+        assert_eq!(validate(&"a".repeat(255)), Ok(()));
+        assert_eq!(validate(&"a".repeat(256)), Err(RenameError::TooLong));
+        assert_eq!(validate(&"😀".repeat(127)), Ok(()));
+        assert_eq!(validate(&"😀".repeat(128)), Err(RenameError::TooLong));
+    }
+
     #[test]
     fn swap_names_are_valid() {
         // Reversing a<->b: targets equal each other's old names but are distinct, so no conflict.
@@ -587,5 +662,20 @@ mod tests {
         let want: HashSet<String> = ["b", "c", "y", "same"].iter().map(|s| s.to_string()).collect();
         assert_eq!(fs, want);
         assert_eq!(plan(&[("a.txt".into(), "A.txt".into())], |i| format!("~t{i}")), vec![st("a.txt", "A.txt")]);
+    }
+
+    #[test]
+    fn shortcut_extensions_match_case_insensitively() {
+        for ext in ["lnk", ".lnk", "LNK", ".URL", "pif", ".PIF", "appref-ms", ".AppRef-MS"] {
+            assert!(is_shortcut_ext(ext), "{ext}");
+        }
+        for ext in ["", ".", "txt", ".exe", "lnkx", "my-lnk"] {
+            assert!(!is_shortcut_ext(ext), "{ext}");
+        }
+        assert!(has_shortcut_ext("4-Media.lnk"));
+        assert!(has_shortcut_ext("Site.URL"));
+        assert!(has_shortcut_ext("My.App.appref-ms"));
+        assert!(!has_shortcut_ext(".lnk"));
+        assert!(!has_shortcut_ext("report.pdf"));
     }
 }

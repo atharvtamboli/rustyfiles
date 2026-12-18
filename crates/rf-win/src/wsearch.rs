@@ -50,17 +50,48 @@ pub fn is_indexed(root: &Path) -> bool {
 fn sql_for(root: &Path, query: &str, max: usize) -> anyhow::Result<String> {
     unsafe {
         let helper: ISearchQueryHelper = manager()?.GetCatalog(w!("SystemIndex"))?.GetQueryHelper()?;
-        helper.SetQuerySelectColumns(w!("System.ItemPathDisplay,System.Size,System.DateModified,System.DateCreated,System.FileAttributes"))?;
+        helper.SetQuerySelectColumns(w!("System.ItemUrl,System.Size,System.DateModified,System.DateCreated,System.FileAttributes"))?;
         let scope = root.to_string_lossy().replace('\'', "''");
         let restrict = wide(format!("AND SCOPE='file:{scope}'"));
         helper.SetQueryWhereRestrictions(PCWSTR(restrict.as_ptr()))?;
         helper.SetQueryMaxResults(max.min(i32::MAX as usize) as i32)?;
-        let q = wide(query);
+        let q = wide(canonical_keywords(query));
         let sql = helper.GenerateSQLFromUserQuery(PCWSTR(q.as_ptr()))?;
         let s = sql.to_string()?;
         CoTaskMemFree(Some(sql.0 as *const _));
         Ok(s)
     }
+}
+
+/// `query` with `content:` written as the property's canonical name, `System.Search.Contents:`.
+///
+/// WHY (`content:word` found nothing on a Finnish Windows where `sisältö:word` found the files): the query helper reads property
+/// keywords in the language of Windows, so on a Finnish Windows only `sisältö:` is the content keyword and `content:word` went into the SQL as the
+/// word "content:word" (`CONTAINS(*,'"content:word*"')`, 0 hits). The canonical name is read in every language: measured on a Finnish
+/// Windows 11, `System.Search.Contents:word` gave the same SQL and the same hits as `sisältö:word`. Words in double quotes are left
+/// as they are. Pure.
+fn canonical_keywords(query: &str) -> String {
+    const KEYWORD: &str = "content:";
+    let mut out = String::with_capacity(query.len() + 16);
+    let mut quoted = false;
+    let mut at_start = true;
+    let mut rest = query;
+    while let Some(c) = rest.chars().next() {
+        if !quoted && at_start && rest.get(..KEYWORD.len()).is_some_and(|k| k.eq_ignore_ascii_case(KEYWORD)) {
+            out.push_str("System.Search.Contents:");
+            rest = &rest[KEYWORD.len()..];
+            at_start = false;
+            continue;
+        }
+        if c == '"' {
+            quoted = !quoted;
+        }
+        // (a keyword starts a word: after a space, a bracket or a "-" that starts a word itself, as in "-content:x")
+        at_start = c.is_whitespace() || c == '(' || (c == '-' && at_start);
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
 // Row buffer layout (one binding per column: value, length, status).
@@ -97,13 +128,31 @@ fn rd<T: Copy>(buf: &[u8], off: usize) -> T {
     unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const T) }
 }
 
+/// The file's real path from the index's `System.ItemUrl` (`file:C:/Users/me/Masaüstü/a.txt`, `file://server/share/a.txt`).
+///
+/// WHY (issue 1100: an OneDrive file found by search did not open, "C:\Usuarios\..." on a Portuguese Windows).
+/// The column read before, `System.ItemPathDisplay`, is the path as Explorer DISPLAYS it: its folder names are the shown ones,
+/// so on any Windows not in English a result could not be opened. Seen on this PC too: "C:\Users\ozero\Desktop\..." for
+/// a file in `Masaüstü` (2026-12-05); the item URL had the real name. Pure.
+fn path_of_item_url(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file:")?;
+    let path = if let Some(local) = rest.strip_prefix("///") {
+        local.replace('/', "\\")
+    } else if let Some(unc) = rest.strip_prefix("//") {
+        format!(r"\\{}", unc.replace('/', "\\"))
+    } else {
+        rest.replace('/', "\\")
+    };
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
 fn parse_row(buf: &[u8]) -> Option<SearchHit> {
     if rd::<u32>(buf, OFF_PATH_ST) != DBSTATUS_S_OK.0 as u32 {
         return None;
     }
     let bytes = rd::<usize>(buf, OFF_PATH_LEN).min(PATH_CHARS * 2 - 2);
     let units: Vec<u16> = (0..bytes / 2).map(|i| rd::<u16>(buf, OFF_PATH + i * 2)).collect();
-    let path = PathBuf::from(String::from_utf16_lossy(&units));
+    let path = path_of_item_url(&String::from_utf16_lossy(&units))?;
     let ok = |st: usize| rd::<u32>(buf, st) == DBSTATUS_S_OK.0 as u32;
     let ft = |off: usize, st: usize| if ok(st) { rd::<u64>(buf, off) } else { 0 };
     let attrs = if ok(OFF_ATTR_ST) { rd::<u32>(buf, OFF_ATTR) } else { 0x20 };
@@ -191,6 +240,42 @@ pub fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 1100: the index's item URL gives the real path, local or on a share, with its letters as they are.
+    #[test]
+    fn an_item_url_is_turned_into_the_real_path() {
+        assert_eq!(path_of_item_url("file:C:/Users/ozero/Masaüstü/a b.txt"), Some(PathBuf::from(r"C:\Users\ozero\Masaüstü\a b.txt")));
+        assert_eq!(path_of_item_url("file:///C:/Users/x.txt"), Some(PathBuf::from(r"C:\Users\x.txt")));
+        assert_eq!(path_of_item_url("file://nas/share/x.txt"), Some(PathBuf::from(r"\\nas\share\x.txt")));
+        assert_eq!(path_of_item_url("mapi://something"), None);
+        assert_eq!(path_of_item_url("file:"), None);
+    }
+
+    /// `content:` reaches the query helper by the canonical name, which it reads in every language (not only English).
+    #[test]
+    fn content_is_asked_by_its_canonical_name() {
+        assert_eq!(canonical_keywords("content:Kardex"), "System.Search.Contents:Kardex");
+        assert_eq!(canonical_keywords(r#"CONTENT:"due date" kind:document"#), r#"System.Search.Contents:"due date" kind:document"#);
+        assert_eq!(canonical_keywords("report (content:x OR -content:y)"), "report (System.Search.Contents:x OR -System.Search.Contents:y)");
+        // not a keyword: inside a word, inside quotes, the localized keyword, nothing
+        assert_eq!(canonical_keywords("mycontent:x"), "mycontent:x");
+        assert_eq!(canonical_keywords("foo-content:x"), "foo-content:x");
+        assert_eq!(canonical_keywords(r#""content:x" sisältö:y"#), r#""content:x" sisältö:y"#);
+        assert_eq!(canonical_keywords(""), "");
+    }
+
+    /// The real search on this PC finds files whose paths exist: the display path ("Desktop" for "Masaüstü") would not.
+    #[test]
+    #[ignore = "asks this PC's Windows Search index"]
+    fn found_files_exist() {
+        let root = PathBuf::from(std::env::var("USERPROFILE").unwrap());
+        let mut all = Vec::new();
+        search(&root, "*.txt", 30, &|| false, &mut |b| all.extend(b)).unwrap();
+        assert!(!all.is_empty());
+        for h in &all {
+            assert!(h.path.exists(), "{}", h.path.display());
+        }
+    }
 
     /// Manual: `cargo test -p rf-win wsearch_live -- --ignored --nocapture` (RF_Q=query)
     #[test]

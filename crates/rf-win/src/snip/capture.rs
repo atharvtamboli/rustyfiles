@@ -7,8 +7,9 @@
 //! at one moment: a `BitBlt` of the screen device context with `CAPTUREBLT` (layered windows included) into a DIB section is that, takes
 //! tens of milliseconds, needs no device and no first-frame wait, and cannot fail because someone else has a duplication open. Its
 //! limits are the ones Windows' own GDI capture has: a window excluded from capture (`WDA_EXCLUDEFROMCAPTURE`, which the glass engine
-//! sets on its own windows when it works by Desktop Duplication) is left out, a protected video surface is black, and an HDR monitor is
-//! captured as its SDR rendering.
+//! sets on its own windows when it works by Desktop Duplication) is left out unless temporarily revealed (which [`capture_screen`] does
+//! by freezing affinity HyperGlass windows and lifting `WDA_EXCLUDEFROMCAPTURE` across the `BitBlt` grab), a protected video surface is
+//! black, and an HDR monitor is captured as its SDR rendering.
 //!
 //! NEEDS A PER-MONITOR-DPI-AWARE PROCESS (the app is; a probe calls `desktop::monitors::make_process_per_monitor_aware` first): in an
 //! unaware process the device context and the rectangles are scaled to 96 dpi and the picture would be a blurred, smaller copy.
@@ -23,8 +24,8 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HGDIOBJ, ReleaseDC, SRCCOPY,
     SelectObject,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, IsIconic, IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+use windows::Win32::UI::WindowsAndMessaging::{InternalGetWindowText, 
+    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::BOOL;
 
@@ -105,6 +106,7 @@ pub fn capture_screen() -> Result<(Shot, Vec<Monitor>, Duration), String> {
     if mons.is_empty() {
         return Err("no monitor".to_string());
     }
+    let _reveal = crate::glass::reveal_for_capture();
     let screen = unsafe { GetDC(None) };
     if screen.is_invalid() {
         return Err("GetDC".to_string());
@@ -123,6 +125,7 @@ pub fn capture_screen() -> Result<(Shot, Vec<Monitor>, Duration), String> {
     unsafe {
         ReleaseDC(None, screen);
     }
+    drop(_reveal);
     match err {
         Some(e) => Err(e),
         None => Ok((shot, mons, started.elapsed())),
@@ -199,7 +202,9 @@ unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
             cloaked: cloaked != 0,
             tool_window: ex & WS_EX_TOOLWINDOW.0 != 0,
             no_activate: ex & WS_EX_NOACTIVATE.0 != 0,
-            has_title: GetWindowTextLengthW(hwnd) > 0,
+            // (InternalGetWindowText reads the title Windows keeps and sends the window nothing: GetWindowTextLength asked each window,
+            // and one window of a hung program held the whole list until the snip gave up after 10 s and did not open)
+            has_title: { let mut t = [0u16; 2]; InternalGetWindowText(hwnd, &mut t) > 0 },
             class: &class,
             rect,
             is_cover: crate::desktop::cover::is_cover(hwnd.0 as isize),

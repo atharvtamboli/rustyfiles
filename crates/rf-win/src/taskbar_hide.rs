@@ -118,11 +118,13 @@ struct RealWorld {
     child: Option<Child>,
     ready: Option<isize>,
     done: Option<isize>,
+    /// Whether Explorer's taskbar hides itself, as last asked, and when.
+    autohides: Option<(std::time::Instant, bool)>,
 }
 
 impl RealWorld {
     fn new(cfg: Config) -> RealWorld {
-        RealWorld { cfg, host_pid: std::process::id(), child: None, ready: None, done: None }
+        RealWorld { cfg, host_pid: std::process::id(), child: None, ready: None, done: None, autohides: None }
     }
 
     fn state_path(&self) -> PathBuf {
@@ -153,6 +155,15 @@ unsafe extern "system" fn mon_cb(hmon: HMONITOR, _dc: HDC, _r: *mut RECT, lparam
         }
     }
     BOOL(1)
+}
+
+/// Keeps the last known auto-hide state (or our persisted note at sign-in) when Explorer times out on `ABM_GETSTATE` (issue 777),
+/// so a slow Explorer never tears down secondary bands or falls back to manual work-area changes.
+fn cached_autohide(prev: Option<bool>, answer: Option<bool>, noted: bool) -> bool {
+    match answer {
+        Some(on) => on,
+        None => prev.unwrap_or(noted),
+    }
 }
 
 impl HideWorld for RealWorld {
@@ -204,6 +215,47 @@ impl HideWorld for RealWorld {
         crate::dock::system::give_back_edge();
     }
 
+    fn taskbar_autohides(&mut self) -> Option<bool> {
+        crate::taskbar_autohide::get()
+    }
+
+    fn explorer_keeps_bands(&mut self) -> bool {
+        // (a message to Explorer: asked at most twice a second, the edge is looked at more often than that)
+        let now = std::time::Instant::now();
+        if let Some((at, on)) = self.autohides
+            && now.duration_since(at) < Duration::from_millis(500)
+        {
+            return on;
+        }
+        let prev = self.autohides.map(|(_, on)| on);
+        let noted = crate::taskbar_autohide::noted(&self.cfg.state_dir).is_some();
+        let on = cached_autohide(prev, crate::taskbar_autohide::get(), noted);
+        self.autohides = Some((now, on));
+        on
+    }
+
+    fn dock_other_bands(&mut self, bands: &[(String, i32)]) {
+        crate::dock::system::set_other_bands(bands.to_vec());
+    }
+
+    fn any_fullscreen(&mut self) -> bool {
+        self.monitors().into_iter().any(|m| {
+            let [l, t, r, b] = m.rect;
+            crate::dock::fullscreen::on_monitor(Rect::new(l, t, r, b))
+        })
+    }
+
+    fn fullscreen_rects(&mut self) -> Vec<[i32; 4]> {
+        self.monitors()
+            .into_iter()
+            .filter(|m| {
+                let [l, t, r, b] = m.rect;
+                crate::dock::fullscreen::on_monitor(Rect::new(l, t, r, b))
+            })
+            .map(|m| m.rect)
+            .collect()
+    }
+
     fn monitors(&mut self) -> Vec<MonitorGeom> {
         let mut v: Vec<MonitorGeom> = Vec::new();
         // SAFETY: `v` outlives the call. The thread is per-monitor DPI aware (see `run_thread`), so rectangles are physical pixels.
@@ -222,10 +274,6 @@ impl HideWorld for RealWorld {
         // (the thread is per-monitor DPI aware, see `run_thread`: the rectangles are physical pixels)
         crate::workfit::maximized_windows(from, to);
         Ok(())
-    }
-
-    fn repair_maximized(&mut self, work: [i32; 4]) {
-        crate::workfit::repair_maximized(work);
     }
 
     fn load_state(&mut self) -> ShellStateFile {
@@ -879,5 +927,15 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Cmd::Wanted(true))));
         assert_eq!(*Arc::new(Mutex::new(Status::Off)).lock().expect("lock"), Status::Off);
         assert_eq!(FOLLOW_MS.len(), 2);
+    }
+
+    #[test]
+    fn autohide_timeout_keeps_previous_or_noted_state() {
+        assert!(cached_autohide(None, Some(true), false));
+        assert!(!cached_autohide(Some(true), Some(false), true));
+        assert!(cached_autohide(Some(true), None, false));
+        assert!(!cached_autohide(Some(false), None, true));
+        assert!(cached_autohide(None, None, true));
+        assert!(!cached_autohide(None, None, false));
     }
 }

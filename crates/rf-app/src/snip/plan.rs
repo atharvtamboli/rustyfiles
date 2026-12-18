@@ -15,8 +15,8 @@ pub const TOOLBAR_H: f32 = 52.0;
 /// The gap between the top of the monitor and the toolbar, logical px.
 pub const TOOLBAR_TOP: f32 = 20.0;
 
-/// The notice's size, logical px.
-pub const NOTICE_W: f32 = 344.0;
+/// The notice's size, logical px (wide enough for Metni kopyala and Kaydet beside the words).
+pub const NOTICE_W: f32 = 440.0;
 pub const NOTICE_H: f32 = 60.0;
 /// The gap between the bottom of the work area and the notice, logical px (clear of the dock's islands, which sit at the bottom).
 pub const NOTICE_BOTTOM: f32 = 96.0;
@@ -154,6 +154,25 @@ pub fn offers_save(o: &Outcome) -> bool {
     o.has_png && !matches!(o.saved, Some(Ok(_)))
 }
 
+/// What became of `Metni kopyala`: the text of the picture, read on this PC by Windows' own OCR engine, put on the clipboard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextRead {
+    Reading,
+    /// On the clipboard; the first line is shown.
+    Copied { first_line: String },
+    /// The engine found no text in the picture.
+    Empty,
+    /// Windows has no OCR language here.
+    NoLanguage,
+    Failed,
+}
+
+/// Whether the notice offers `Metni kopyala`: there is a picture, and its text has not been read yet (or reading it failed and may be
+/// tried again).
+pub fn offers_text(o: &Outcome, text: Option<&TextRead>) -> bool {
+    o.has_png && text.is_none_or(|t| *t == TextRead::Failed)
+}
+
 /// Whether the notice goes away now. It stays while the pointer is on it and while a save is going on.
 pub fn notice_expired(elapsed_ms: u64, hovered: bool, saving: bool) -> bool {
     !hovered && !saving && elapsed_ms >= NOTICE_MS
@@ -186,19 +205,31 @@ pub enum EndReason {
 pub struct SessionWatch {
     /// The window that was in front when the overlay appeared.
     foreground: isize,
+    /// True while the tracked foreground window belongs to rustyfiles itself (e.g. a closing panel or menu).
+    baseline_ours: bool,
     /// The screen's shape then (`rf_win::snip::place::screen_signature`).
     screen: [i32; 5],
 }
 
 impl SessionWatch {
+    #[cfg(test)]
     pub fn new(foreground: isize, screen: [i32; 5]) -> SessionWatch {
-        SessionWatch { foreground, screen }
+        Self::new_with_ours(foreground, false, screen)
+    }
+
+    pub fn new_with_ours(foreground: isize, ours: bool, screen: [i32; 5]) -> SessionWatch {
+        SessionWatch { foreground, baseline_ours: ours, screen }
     }
 
     /// `foreground_now`: 0 when there is none at this moment (it happens while the foreground changes hands, and is not a change);
     /// `ours`: that window belongs to this process (the overlay's own windows never take the foreground, but if the toolkit gives one
     /// to one of them it is not another program coming in front).
+    #[cfg(test)]
     pub fn check(&mut self, elapsed_ms: u64, foreground_now: isize, ours: bool, screen_now: [i32; 5]) -> Option<EndReason> {
+        self.check_drag(elapsed_ms, foreground_now, ours, false, screen_now)
+    }
+
+    pub fn check_drag(&mut self, elapsed_ms: u64, foreground_now: isize, ours: bool, dragging: bool, screen_now: [i32; 5]) -> Option<EndReason> {
         if screen_now != self.screen {
             return Some(EndReason::DisplaysChanged);
         }
@@ -208,8 +239,9 @@ impl SessionWatch {
         if foreground_now == 0 || ours {
             return None;
         }
-        if elapsed_ms < FOREGROUND_GRACE_MS {
+        if elapsed_ms < FOREGROUND_GRACE_MS || self.baseline_ours || dragging {
             self.foreground = foreground_now;
+            self.baseline_ours = false;
             return None;
         }
         (foreground_now != self.foreground).then_some(EndReason::ForegroundChanged)
@@ -271,9 +303,9 @@ mod tests {
         let m = mon(0, 0, 1920, 1080, 1.0);
         let work = Rect::new(0, 0, 1920, 1040);
         let r = notice_rect(&m, &work);
-        assert_eq!((r.width(), r.height()), (344, 60));
+        assert_eq!((r.width(), r.height()), (440, 60));
         assert_eq!(r.bottom, 1040 - 96);
-        assert_eq!(r.left, (1920 - 344) / 2);
+        assert_eq!(r.left, (1920 - 440) / 2);
         // no work area known: the monitor stands in for it
         assert_eq!(notice_rect(&m, &Rect::default()).bottom, 1080 - 96);
         // a work area that is not on this monitor at all is not believed
@@ -376,6 +408,18 @@ mod tests {
     }
 
     #[test]
+    fn metni_kopyala_is_offered_once_while_there_is_a_picture_and_again_after_a_failure() {
+        let o = outcome(true, true, None, true);
+        assert!(offers_text(&o, None));
+        assert!(!offers_text(&o, Some(&TextRead::Reading)));
+        assert!(!offers_text(&o, Some(&TextRead::Copied { first_line: "x".into() })));
+        assert!(!offers_text(&o, Some(&TextRead::Empty)), "nothing more to find in the same picture");
+        assert!(!offers_text(&o, Some(&TextRead::NoLanguage)), "the same answer would come again");
+        assert!(offers_text(&o, Some(&TextRead::Failed)));
+        assert!(!offers_text(&outcome(false, false, None, false), None), "no picture");
+    }
+
+    #[test]
     fn the_notice_stays_while_pointed_at_or_saving_and_goes_after_its_time() {
         assert!(!notice_expired(NOTICE_MS - 1, false, false));
         assert!(notice_expired(NOTICE_MS, false, false));
@@ -414,6 +458,21 @@ mod tests {
         // a screen change counts even inside the grace time
         let mut w = SessionWatch::new(0x10, screen);
         assert_eq!(w.check(10, 0x10, false, [0, 0, 1280, 720, 1]), Some(EndReason::DisplaysChanged));
+    }
+
+    #[test]
+    fn closing_our_panel_or_dragging_does_not_cancel_on_foreground_handoff() {
+        let screen = [0, 0, 1920, 1080, 1];
+        // started with one of rustyfiles' own panels in front: the first external window after grace becomes the baseline
+        let mut w = SessionWatch::new_with_ours(0x10, true, screen);
+        assert_eq!(w.check_drag(FOREGROUND_GRACE_MS + 100, 0x20, false, false, screen), None);
+        assert_eq!(w.check_drag(FOREGROUND_GRACE_MS + 200, 0x20, false, false, screen), None);
+        // a different external window later still cancels when not dragging
+        assert_eq!(w.check_drag(FOREGROUND_GRACE_MS + 300, 0x30, false, false, screen), Some(EndReason::ForegroundChanged));
+        // an active drag adopts foreground handoffs instead of tearing down the selection
+        let mut d = SessionWatch::new(0x10, screen);
+        assert_eq!(d.check_drag(FOREGROUND_GRACE_MS + 50, 0x20, false, true, screen), None);
+        assert_eq!(d.check_drag(FOREGROUND_GRACE_MS + 100, 0x20, false, false, screen), None);
     }
 
     #[test]

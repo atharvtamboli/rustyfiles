@@ -96,6 +96,8 @@ pub fn in_force(cx: &App) -> bool {
 
 struct Hiding {
     hider: TaskbarHider,
+    /// `shell_taskbar_fully_hidden` as it was last applied.
+    fully_hidden: bool,
 }
 
 impl Global for Hiding {}
@@ -139,8 +141,33 @@ pub fn on_settings(cx: &mut App) {
             STALE_LOOKED.store(true, Ordering::SeqCst);
             stale_check();
         }
-        Action::Nothing => {}
+        Action::Nothing => {
+            follow_fully_hidden(cx);
+            // (the flight setting changed while the hide runs: the shell hook follows it at once)
+            if cx.has_global::<Hiding>() {
+                rf_win::dock::attention::suppress_min_rect(!keeps_flight(cx));
+            }
+        }
     }
+}
+
+/// Settings › Dock › "Minimized windows fly toward the taskbar": Windows' own flight is kept while the taskbar is hidden. It was
+/// dropped for everyone in 1.1.6; a user missed the motion (Discord, 2026-12-10), so the old way is a switch, off by default.
+fn keeps_flight(cx: &App) -> bool {
+    cx.try_global::<Settings>().is_some_and(|s| s.dock_minimize_flight)
+}
+
+/// `shell_taskbar_fully_hidden` changed while the hide runs: Explorer's auto-hide is given back to the user, or turned on again.
+fn follow_fully_hidden(cx: &mut App) {
+    let now = cx.try_global::<Settings>().is_some_and(|s| s.shell_taskbar_fully_hidden);
+    if !cx.has_global::<Hiding>() || cx.global::<Hiding>().fully_hidden == now {
+        return;
+    }
+    cx.global_mut::<Hiding>().fully_hidden = now;
+    let Some(dir) = state_dir() else { return };
+    let _ = std::thread::Builder::new().name("taskbar-autohide".into()).spawn(move || {
+        if now { rf_win::taskbar_autohide::release(&dir) } else { rf_win::taskbar_autohide::engage(&dir) }
+    });
 }
 
 fn state_dir() -> Option<std::path::PathBuf> {
@@ -180,10 +207,17 @@ fn start(cx: &mut App) {
     // The bottom edge waits for the dock's word: a hider that starts before the dock has said what its band is would give the whole
     // monitor to maximised windows over the dock and set the work area a second time when the band arrives.
     let band = current_band();
-    // Explorer's own auto-hide too, so that at the next sign-in its taskbar is out of sight before rustyfiles has started
-    // (`rf_win::taskbar_autohide`; a message to Explorer, so off the interface thread)
-    let dir = state_dir.clone();
-    let _ = std::thread::Builder::new().name("taskbar-autohide".into()).spawn(move || rf_win::taskbar_autohide::engage(&dir));
+    // Explorer's own auto-hide too (`rf_win::taskbar_autohide`; a message to Explorer, so off the interface thread). Two reasons: at
+    // the next sign-in the taskbar is out of sight before rustyfiles has started, and a taskbar that hides itself reserves no strip,
+    // so the dock's bands can be what Explorer itself keeps (`rf_shellguard::tbctl`, `explorer_keeps_bands`): the work areas are then
+    // Explorer's own arithmetic and nothing of ours can be taken back.
+    // With `shell_taskbar_fully_hidden` the auto-hide is left alone (the taskbar then never slides up at the screen's edge); the
+    // dock's band is then the work area the host sets itself, as before 1.0.7, and if the user's own auto-hide is on it stays on.
+    let fully_hidden = cx.try_global::<Settings>().is_some_and(|s| s.shell_taskbar_fully_hidden);
+    if !fully_hidden {
+        let dir = state_dir.clone();
+        let _ = std::thread::Builder::new().name("taskbar-autohide".into()).spawn(move || rf_win::taskbar_autohide::engage(&dir));
+    }
     let cfg = Config { state_dir, guard_exe: taskbar_hide::guard_next_to_exe(), band_px: band.flatten(), band_known: band.is_some() };
     match TaskbarHider::start_on(cfg, crate::dock::dock_edge(cx)) {
         Ok(hider) => {
@@ -192,8 +226,11 @@ fn start(cx: &mut App) {
             if !others.is_empty() {
                 hider.set_other_bands(others);
             }
-            cx.set_global(Hiding { hider });
+            cx.set_global(Hiding { hider, fully_hidden });
             crate::dock::parts_status::note(Part::Taskbar, None);
+            // while the taskbar is hidden, Explorer's answer points at a button nobody can see: the dock's shell
+            // hook drops the native flight instead, unless Settings › Dock keeps it (`dock_minimize_flight`)
+            rf_win::dock::attention::suppress_min_rect(!keeps_flight(cx));
         }
         Err(e) => {
             log::warn!("taskbar hiding could not start: {e}");
@@ -223,7 +260,9 @@ pub fn fault(cx: &App) -> Option<taskbar_hide::Fault> {
 /// The setting went off: the taskbar comes back, off the interface thread.
 fn turn_off(cx: &mut App) {
     crate::dock::parts_status::note(Part::Taskbar, None);
-    let Hiding { hider } = cx.remove_global::<Hiding>();
+    // the taskbar is coming back: Explorer's answer is the right one again
+    rf_win::dock::attention::suppress_min_rect(false);
+    let Hiding { hider, .. } = cx.remove_global::<Hiding>();
     hider.set_wanted(false);
     let dir = state_dir();
     std::thread::spawn(move || {
@@ -235,13 +274,31 @@ fn turn_off(cx: &mut App) {
     });
 }
 
+/// The Dock was switched off, or told to stop by the main app (its switch, or "Exit"): Explorer's auto-hide goes back to the user's
+/// own value now. A plain shutdown (signing out, the PC going down) keeps it on, so that the taskbar is out of sight at the next
+/// sign-in; a Dock the user turned off must not leave the taskbar hiding at the edge of the screen, with nothing in its place.
+/// A message to Explorer: on a thread of its own, waited for two seconds at most.
+pub fn release_autohide_now() {
+    let Some(dir) = state_dir() else { return };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("taskbar-autohide".into()).spawn(move || {
+        rf_win::taskbar_autohide::release(&dir);
+        let _ = tx.send(());
+    });
+    if spawned.is_ok() {
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+    }
+}
+
 /// The host is shutting down: the taskbar is shown again before anything else is torn down. Waits for the thread for three seconds
 /// at most; what it did not finish is the guard's to finish.
 pub fn stop(cx: &mut App) {
+    // (also when the hide was already turned off, so that a hook left answering TRUE does not outlive the hide)
+    rf_win::dock::attention::suppress_min_rect(false);
     if !cx.has_global::<Hiding>() {
         return;
     }
-    let Hiding { hider } = cx.remove_global::<Hiding>();
+    let Hiding { hider, .. } = cx.remove_global::<Hiding>();
     hider.stop(Duration::from_secs(3));
 }
 

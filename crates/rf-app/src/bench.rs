@@ -60,6 +60,9 @@ pub struct AppRuns {
     pub runs: Vec<OpenResult>,
     /// Why it couldn't be measured, if it couldn't.
     pub error: Option<String>,
+    /// The app's version, as its program file gives it (results saved before it was kept have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 impl AppRuns {
@@ -139,6 +142,45 @@ pub fn bench_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("rustyfiles").join("bench")
 }
 
+/// rustyfiles kept running in the background between its runs, as it is for everyone who has that setting on (the default of a new
+/// install): a copy with the test's own settings and an instance group of its own (`RUSTYFILES_INSTANCE`), so each start hands the
+/// folder to that copy and never to the user's running rustyfiles. Its first start is the warm-up run; [`run`] ends it afterwards.
+/// Until 1.2.0 the speed test measured rustyfiles only from scratch, so a card put a cold rustyfiles beside an Arke or Files that
+/// was already running (a card shared on 2026-12-10: Arke 300 ms *, rustyfiles 509 ms).
+pub fn rustyfiles_warm_app() -> App {
+    let exe = std::env::current_exe().map(|p| p.with_file_name("rustyfiles.exe")).unwrap_or_default();
+    let cfg = bench_dir().join("rustyfiles-warm");
+    App {
+        kind: AppKind::Rustyfiles,
+        exe,
+        env: vec![
+            ("RUSTYFILES_INSTANCE".into(), format!("speedtest{}", std::process::id())),
+            ("RUSTYFILES_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()),
+            ("RUSTYFILES_MUTE".into(), "1".into()),
+        ],
+    }
+}
+
+/// Whether `app` is [`rustyfiles_warm_app`]'s copy.
+pub fn is_warm_copy(app: &App) -> bool {
+    app.kind == AppKind::Rustyfiles && app.env.iter().any(|(k, _)| k == "RUSTYFILES_INSTANCE")
+}
+
+/// The speed test's background copy of rustyfiles, ended when the open tests are done (or the run stops on an error or a cancel).
+struct WarmCopy {
+    pid: u32,
+    exe: PathBuf,
+}
+
+impl Drop for WarmCopy {
+    fn drop(&mut self) {
+        if rf_win::bench::end_process(self.pid, &self.exe) {
+            // its files (the test's settings folder) are let go before the folder is removed
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+}
+
 /// rustyfiles itself, started fresh with its own settings folder.
 pub fn rustyfiles_app() -> App {
     let exe = std::env::current_exe().map(|p| p.with_file_name("rustyfiles.exe")).unwrap_or_default();
@@ -181,13 +223,16 @@ fn make_files(dir: &Path, n: usize, report: &dyn Fn(f32)) -> std::io::Result<()>
 /// The "done" marker, hidden so it doesn't show in the listings.
 fn hide(p: &Path) -> std::io::Result<()> {
     std::fs::write(p, b"")?;
-    use std::os::windows::ffi::OsStrExt;
-    let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
-    unsafe {
-        let _ = windows::Win32::Storage::FileSystem::SetFileAttributesW(
-            windows::core::PCWSTR(w.as_ptr()),
-            windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN,
-        );
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+        unsafe {
+            let _ = windows::Win32::Storage::FileSystem::SetFileAttributesW(
+                windows::core::PCWSTR(w.as_ptr()),
+                windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN,
+            );
+        }
     }
     Ok(())
 }
@@ -249,12 +294,31 @@ fn make_copy_sources(root: &Path, report: &dyn Fn(f32)) -> std::io::Result<(Path
 }
 
 /// Writes the benchmark instance's settings: nothing that would stay running or reach out.
+/// The folder an open test lists (empty, files, pictures), made afresh.
+fn make_open_folder(dir: &Path, t: OpenTest, report: &dyn Fn(f32)) -> anyhow::Result<()> {
+    match t {
+        OpenTest::Start => std::fs::create_dir_all(dir)?,
+        OpenTest::Files1k => make_files(dir, 1_000, report)?,
+        OpenTest::Files10k => make_files(dir, 10_000, report)?,
+        OpenTest::Files100k => make_files(dir, 100_000, report)?,
+        OpenTest::Images => make_images(dir, 2_000, report)?,
+    }
+    Ok(())
+}
+
 fn prepare_rustyfiles_settings() -> std::io::Result<()> {
     let cfg = bench_dir().join("rustyfiles-settings");
     std::fs::create_dir_all(&cfg)?;
     std::fs::write(
         cfg.join("settings.toml"),
         "restore_session = false\nrun_in_background = false\nauto_update = false\nstar_asked = true\nstarts = 1\n",
+    )?;
+    // the background copy: kept running, and nothing of its own to do between the runs (no index walk, no DirectLook, no tips)
+    let warm = bench_dir().join("rustyfiles-warm");
+    std::fs::create_dir_all(&warm)?;
+    std::fs::write(
+        warm.join("settings.toml"),
+        "restore_session = false\nrun_in_background = true\nauto_update = false\nstar_asked = true\nstarts = 1\nsearch_index = false\nname_index = false\ndirectlook_enabled = false\ntips_off = true\n",
     )
 }
 
@@ -264,6 +328,7 @@ pub fn delete_test_files() -> std::io::Result<()> {
     if d.exists() { std::fs::remove_dir_all(d) } else { Ok(()) }
 }
 
+#[cfg(windows)]
 fn free_space(p: &Path) -> u64 {
     use std::os::windows::ffi::OsStrExt;
     let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
@@ -272,6 +337,11 @@ fn free_space(p: &Path) -> u64 {
         let _ = windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(windows::core::PCWSTR(w.as_ptr()), Some(&mut free), None, None);
     }
     free
+}
+
+#[cfg(not(windows))]
+fn free_space(_p: &Path) -> u64 {
+    0
 }
 
 // ------------------------------------------------------------------ running
@@ -425,13 +495,7 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
         let dir = root.join(t.folder());
         let label = t.folder().to_string();
         let report = |f: f32| progress(Progress::Preparing(label.clone(), f));
-        match t {
-            OpenTest::Start => std::fs::create_dir_all(&dir)?,
-            OpenTest::Files1k => make_files(&dir, 1_000, &report)?,
-            OpenTest::Files10k => make_files(&dir, 10_000, &report)?,
-            OpenTest::Files100k => make_files(&dir, 100_000, &report)?,
-            OpenTest::Images => make_images(&dir, 2_000, &report)?,
-        }
+        make_open_folder(&dir, *t, &report)?;
         if cancel.load(Ordering::Relaxed) {
             anyhow::bail!("cancelled");
         }
@@ -452,9 +516,10 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
     };
 
     let mut open = Vec::new();
+    let mut warm: Option<WarmCopy> = None;
     for &t in &plan.open {
         let dir = root.join(t.folder());
-        let mut per_app: Vec<AppRuns> = plan.apps.iter().map(|a| AppRuns { app: a.kind, runs: Vec::new(), error: None }).collect();
+        let mut per_app: Vec<AppRuns> = plan.apps.iter().map(|a| AppRuns { app: a.kind, runs: Vec::new(), error: None, version: app_version(a) }).collect();
         // run 0 warms up (caches, the app's own first start); apps take turns each round
         for r in 0..=RUNS {
             for (k, app) in plan.apps.iter().enumerate() {
@@ -471,8 +536,14 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
                     continue;
                 }
                 match rf_win::bench::measure_open(app, &dir, OPEN_TIMEOUT, cancel) {
-                    Ok(res) if r > 0 => per_app[k].runs.push(res),
-                    Ok(_) => {}
+                    Ok(res) => {
+                        if is_warm_copy(app) && warm.as_ref().is_none_or(|w| w.pid != res.pid) {
+                            warm = Some(WarmCopy { pid: res.pid, exe: app.exe.clone() });
+                        }
+                        if r > 0 {
+                            per_app[k].runs.push(res);
+                        }
+                    }
                     Err(e) => {
                         log::warn!("bench: {} on {}: {e:#}", app.kind.name(), t.folder());
                         per_app[k].error = Some(format!("{e:#}"));
@@ -484,6 +555,7 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
         }
         open.push(OpenResults { test: t, apps: per_app });
     }
+    drop(warm);
     // a window an app opened after its measurement gave up on it is asked to close too
     if !plan.open.is_empty() {
         let left = rf_win::bench::close_test_windows();
@@ -544,7 +616,24 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
     let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let r = Results { when, version: crate::installer::version(), machine, open, engines };
     let _ = std::fs::write(root.join("results.json"), serde_json::to_vec_pretty(&r).unwrap_or_default());
+    // the test folders (over a gigabyte) are not left behind: only the results stay; the next test makes them again
+    if let Ok(rd) = std::fs::read_dir(&root) {
+        for e in rd.flatten().filter(|e| e.file_name() != "results.json") {
+            let p = e.path();
+            let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        }
+    }
     Ok(r)
+}
+
+/// The version shown beside an app: ours as the build knows it, File Explorer's is Windows' (the card names that already), the
+/// others' from their program file.
+fn app_version(app: &App) -> Option<String> {
+    match app.kind {
+        AppKind::Rustyfiles => Some(crate::installer::version()),
+        AppKind::Explorer => None,
+        _ => rf_win::bench::exe_version(&app.exe),
+    }
 }
 
 /// The last results, if a test was run before.
@@ -746,7 +835,10 @@ directlook_enabled = false
         let names = ["rustyfiles, from scratch", "rustyfiles, already running", "File Explorer", "Arke, from scratch", "Arke, already running"];
         for t in folders {
             let dir = super::bench_dir().join(t.folder());
-            assert!(dir.is_dir(), "{} is missing: run the speed test once", dir.display());
+            // (Settings › Speed test removes its folders when it is done: they are made again here)
+            if !dir.is_dir() {
+                super::make_open_folder(&dir, t, &|_| {}).unwrap();
+            }
             let mut runs: Vec<Vec<rf_win::bench::OpenResult>> = vec![Vec::new(); names.len()];
             for round in 0..=super::RUNS {
                 for (k, app) in [&ours, &warm, &explorer, &arke, &arke].into_iter().enumerate() {
@@ -872,7 +964,10 @@ mod live_all {
         let mut out = serde_json::Map::new();
         for t in super::OpenTest::ALL {
             let dir = super::bench_dir().join(t.folder());
-            assert!(dir.is_dir(), "{} is missing: run the speed test once", dir.display());
+            // (Settings › Speed test removes its folders when it is done: they are made again here)
+            if !dir.is_dir() {
+                super::make_open_folder(&dir, t, &|_| {}).unwrap();
+            }
             let mut runs: Vec<Vec<OpenResult>> = vec![Vec::new(); entries.len()];
             let mut errors: Vec<Option<String>> = vec![None; entries.len()];
             for round in 0..=super::RUNS {
@@ -906,15 +1001,16 @@ mod live_all {
                 };
                 let m = runs[k].iter().min_by(|a, b| (a.settled_ms - mid).abs().total_cmp(&(b.settled_ms - mid).abs())).unwrap();
                 eprintln!(
-                    "  {name:32} {:>7.0} ms  window {:>6.0} ms  cpu {:>6.0} ms  memory {:>4} MB  runs {:?}{}",
+                    "  {name:32} {:>7.0} ms  window {:>6.0} ms  cpu {:>6.0} ms  memory {:>4} MB  processes {}  runs {:?}{}",
                     m.settled_ms,
                     m.window_ms,
                     m.cpu_ms,
                     m.private_ws >> 20,
+                    m.processes,
                     ms.iter().map(|v| v.round()).collect::<Vec<_>>(),
                     if runs[k].iter().any(|r| r.timed_out) { "  (timed out)" } else { "" }
                 );
-                row.insert(name.to_string(), serde_json::json!({ "ms": m.settled_ms, "window_ms": m.window_ms, "cpu_ms": m.cpu_ms, "memory_mb": m.private_ws >> 20, "runs": ms, "shared": m.shared }));
+                row.insert(name.to_string(), serde_json::json!({ "ms": m.settled_ms, "window_ms": m.window_ms, "cpu_ms": m.cpu_ms, "memory_mb": m.private_ws >> 20, "processes": m.processes, "runs": ms, "shared": m.shared }));
             }
             out.insert(t.folder().to_string(), serde_json::Value::Object(row));
         }

@@ -6,7 +6,7 @@
 //! last change is the result (the wait itself is not counted). The same method produced the
 //! numbers on rustyfiles.com (notes/benchmarks/2026-11-06).
 //!
-//! Alongside: the CPU time and memory of the process that owns the window. When that process
+//! Alongside: the CPU time and memory of the process that owns the window and of its child processes (`tree`). When that process
 //! was already running (Explorer's shell, a Files window the user had open) the numbers are
 //! marked shared: CPU is counted from the moment the window appeared, memory is the whole
 //! process.
@@ -394,6 +394,45 @@ impl Drop for Proc {
     }
 }
 
+/// The process `root` and every process whose parent chain leads to it, from one snapshot: the app as the speed test counts it.
+/// Arke keeps its icon, thumbnail and menu work in a child `--shell-host` process, rustyfiles its video thumbnails in a helper:
+/// counting the window's own process only left that work out for one and not the other (2026-12-16). Programs an app starts on
+/// their own (rustyfiles' DirectLook, its shell guard) are not its children and are not counted, for any app. A child is only
+/// taken when it was started after its parent, so a parent id that Windows reused does not pull in an unrelated process.
+fn tree(root: u32) -> Vec<u32> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    let mut pairs = Vec::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return vec![root] };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more {
+            pairs.push((e.th32ProcessID, e.th32ParentProcessID));
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    let created = |pid: u32| Proc::open(pid).and_then(|p| p.times()).map(|t| t.0);
+    let mut out = vec![root];
+    let mut i = 0;
+    while i < out.len() {
+        let parent = out[i];
+        let parent_created = created(parent);
+        for &(pid, ppid) in &pairs {
+            if ppid == parent && pid != parent && !out.contains(&pid) && created(pid).zip(parent_created).is_some_and(|(c, p)| c >= p) {
+                out.push(pid);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// CPU time (ms) of each process of `pids` that can still be read.
+fn cpu_of(pids: &[u32]) -> std::collections::HashMap<u32, f64> {
+    pids.iter().filter_map(|&pid| Proc::open(pid).and_then(|p| p.times()).map(|t| (pid, t.1))).collect()
+}
+
 fn now_filetime() -> u64 {
     let f = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
     ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64
@@ -408,16 +447,17 @@ pub struct OpenResult {
     pub settled_ms: f64,
     /// Start → its window appeared (ms).
     pub window_ms: f64,
-    /// CPU time of the owning process (ms; from the window's appearance when `shared`).
+    /// CPU time of the app (ms): the owning process and its child processes ([`tree`]); from the window's appearance when `shared`.
     pub cpu_ms: f64,
-    /// Working set when settled, and the process's peak (bytes; peak is 0 when `shared`).
+    /// Working set of the app's processes when settled (shared pages counted once per process), and the owning process's peak
+    /// (bytes; peak is 0 when `shared`).
     pub ram: u64,
     pub peak_ram: u64,
-    /// Private bytes when settled: memory the process itself allocated (closest to Task
-    /// Manager's figure; leaves out mapped files and shared driver memory).
+    /// Private bytes of the app's processes when settled: memory they allocated themselves (leaves out mapped files and shared
+    /// driver memory).
     #[serde(default)]
     pub private: u64,
-    /// Private working set when settled: Task Manager's "Memory" column (0 in results saved
+    /// Private working set of the app's processes when settled: Task Manager's "Memory" column, added up (0 in results saved
     /// before it was measured).
     #[serde(default)]
     pub private_ws: u64,
@@ -429,6 +469,13 @@ pub struct OpenResult {
     pub changes: Vec<f64>,
     /// The owning process's executable.
     pub process: String,
+    /// How many processes the app had when settled (the owning one and its children; 0 in results saved before 2026-12-16,
+    /// which counted the owning process only).
+    #[serde(default)]
+    pub processes: u32,
+    /// The owning process's id: the speed test ends its own background copy of rustyfiles by it, and only that one.
+    #[serde(default, skip_serializing)]
+    pub pid: u32,
 }
 
 /// Starts `app` on `folder` and measures it (see the module notes). Blocking; `cancel` stops
@@ -459,6 +506,11 @@ pub fn measure_launch(app: &App, arg: &std::ffi::OsStr, title: &str, quiet: Dura
     for (k, v) in &app.env {
         cmd.env(k, v);
     }
+    // File Explorer's window is the one measured: "Catch Explorer windows" must leave it alone (issue 1326: it was taken over and
+    // opened in rustyfiles, so Explorer's half measured nothing)
+    if app.kind == AppKind::Explorer {
+        crate::explorer_catch::quiet_for(timeout + Duration::from_secs(2));
+    }
     let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("{}: {e}", app.exe.display()))?;
     let child_pid = child.id();
 
@@ -486,7 +538,8 @@ pub fn measure_launch(app: &App, arg: &std::ffi::OsStr, title: &str, quiet: Dura
     let window_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let h = hwnd(win.hwnd);
     unsafe {
-        let _ = MoveWindow(h, 80, 80, SIZE.0, SIZE.1, true);
+        let (x, y) = origin();
+        let _ = MoveWindow(h, x, y, SIZE.0, SIZE.1, true);
         // On top of everything, without taking the focus: Windows opens a window started from
         // the background behind the active one, and some apps draw less (or not at all) while
         // covered, which would skew the comparison. Every app is measured visible.
@@ -495,7 +548,12 @@ pub fn measure_launch(app: &App, arg: &std::ffi::OsStr, title: &str, quiet: Dura
     }
     let proc = Proc::open(win.pid);
     let shared = proc.as_ref().and_then(|p| p.times()).is_some_and(|(created, _)| created < launched_at);
-    let cpu_at_window = proc.as_ref().and_then(|p| p.times()).map_or(0.0, |t| t.1);
+    // (per process, for the shared case: a child born during the run counts whole, one already running counts from here)
+    // (the owning process is read first and at once: the snapshot of the tree takes milliseconds, and its work in them counts)
+    let mut cpu_at_window = cpu_of(&[win.pid]);
+    for (pid, t) in cpu_of(&tree(win.pid)) {
+        cpu_at_window.entry(pid).or_insert(t);
+    }
 
     let mut rect = RECT::default();
     unsafe {
@@ -532,13 +590,25 @@ pub fn measure_launch(app: &App, arg: &std::ffi::OsStr, title: &str, quiet: Dura
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    let (cpu_ms, ram, peak_ram, private, private_ws, process) = match &proc {
+    let (cpu_ms, ram, peak_ram, private, private_ws, process, processes) = match &proc {
         Some(p) => {
-            let cpu = p.times().map_or(0.0, |t| t.1);
-            let (ws, peak, private, private_ws) = p.memory().unwrap_or((0, 0, 0, 0));
-            (if shared { cpu - cpu_at_window } else { cpu }, ws, if shared { 0 } else { peak }, private, private_ws, p.image())
+            let pids = tree(win.pid);
+            let cpu: f64 = cpu_of(&pids)
+                .iter()
+                .map(|(pid, now)| if shared { (now - cpu_at_window.get(pid).copied().unwrap_or(0.0)).max(0.0) } else { *now })
+                .sum();
+            let (mut ws, mut private, mut private_ws) = (0, 0, 0);
+            for &pid in &pids {
+                if let Some((w, _, pr, pw)) = Proc::open(pid).and_then(|q| q.memory()) {
+                    ws += w;
+                    private += pr;
+                    private_ws += pw;
+                }
+            }
+            let peak = p.memory().map_or(0, |m| m.1);
+            (cpu, ws, if shared { 0 } else { peak }, private, private_ws, p.image(), pids.len() as u32)
         }
-        None => (0.0, 0, 0, 0, 0, String::new()),
+        None => (0.0, 0, 0, 0, 0, String::new(), 0),
     };
     close(win.hwnd, &mut child, app);
     Ok(OpenResult {
@@ -553,7 +623,25 @@ pub fn measure_launch(app: &App, arg: &std::ffi::OsStr, title: &str, quiet: Dura
         timed_out,
         changes,
         process,
+        processes,
+        pid: win.pid,
     })
+}
+
+/// Ends the process `pid` if its program is `exe` and it is not this process: the speed test's own copy of rustyfiles that kept
+/// running in the background between its runs (the user's rustyfiles, a different process, is never touched).
+pub fn end_process(pid: u32, exe: &Path) -> bool {
+    if pid == 0 || pid == std::process::id() || !runs_exe(pid, exe) {
+        return false;
+    }
+    Proc::open(pid).is_some_and(|p| unsafe { TerminateProcess(p.0, 0) }.is_ok())
+}
+
+/// The program's own version (its ProductVersion), when the file has one.
+pub fn exe_version(exe: &Path) -> Option<String> {
+    let v = crate::pe::info(exe)?.product_version?;
+    let v = v.trim();
+    (!v.is_empty()).then(|| v.to_string())
 }
 
 /// Closes the window this run opened; waits up to 5 s. Our own child (rustyfiles started as its own instance) is ended if it is
@@ -638,6 +726,30 @@ pub fn shell_copy_quiet(sources: &[PathBuf], dest_dir: &Path) -> anyhow::Result<
 
 #[cfg(test)]
 mod tests {
+    /// Issue 1326: with "Catch Explorer windows" on, a test folder opened in rustyfiles itself, its window was titled "rf-bench ..."
+    /// and the end of the open phase closed it with the others: the app quit in the middle of the test. Our own windows never go.
+    #[test]
+    fn the_test_never_closes_rustyfiles_own_windows() {
+        use super::{Win, to_close};
+        let w = |hwnd, pid, title: &str| Win { hwnd, pid, title: title.into() };
+        let wins = [w(1, 10, "rf-bench 100000 - File Explorer"), w(2, 20, "bench/rf-bench 100000 - rustyfiles"), w(3, 10, "Downloads")];
+        assert_eq!(to_close(&wins, 20), vec![1]);
+    }
+
+    /// An app is its process and the processes it started: a child of this test process is counted, an unrelated one is not.
+    #[test]
+    fn an_apps_child_processes_are_part_of_it() {
+        let mut child = std::process::Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let own = super::tree(std::process::id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(own[0], std::process::id());
+        assert!(own.contains(&child.id()), "{own:?} lacks {}", child.id());
+        // the system's first process is no child of ours
+        assert!(!own.contains(&4));
+    }
+
     /// Only the windows of the test folders are closed at the end of a run, whatever the app writes around the folder's name.
     #[test]
     fn only_test_folder_windows_count_as_left_over() {
@@ -772,12 +884,25 @@ pub fn windows_of(pid: u32) -> Vec<(isize, String)> {
     windows().into_iter().filter(|w| w.pid == pid).map(|w| (w.hwnd, w.title)).collect()
 }
 
+/// Where measured windows go (screen pixels): 80,80, or `RF_BENCH_ORIGIN=x,y` to put them on another monitor, so the main one stays
+/// free for whoever sits at the computer while a long comparison runs.
+fn origin() -> (i32, i32) {
+    std::env::var("RF_BENCH_ORIGIN")
+        .ok()
+        .and_then(|v| {
+            let (x, y) = v.split_once(',')?;
+            Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+        })
+        .unwrap_or((80, 80))
+}
+
 /// Puts a window on top at the measuring size without taking the focus (as [`measure_launch`]
 /// does for the windows it opens).
 pub fn place_on_top(hwnd_raw: isize) {
     use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos};
     unsafe {
-        let _ = SetWindowPos(hwnd(hwnd_raw), Some(HWND_TOPMOST), 80, 80, SIZE.0, SIZE.1, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let (x, y) = origin();
+        let _ = SetWindowPos(hwnd(hwnd_raw), Some(HWND_TOPMOST), x, y, SIZE.0, SIZE.1, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 }
 
@@ -797,11 +922,17 @@ pub fn process_memory(pid: u32) -> Option<(u64, u64, u32)> {
 /// a window an app opened after its measurement gave up on it (Files kept one open overnight on 2026-12-02). Only `WM_CLOSE`, and only
 /// to windows whose title names a test folder.
 pub fn close_test_windows() -> usize {
-    let left: Vec<Win> = windows().into_iter().filter(|w| is_test_title(&w.title)).collect();
-    for w in &left {
-        post_close(w.hwnd);
+    let left = to_close(&windows(), std::process::id());
+    for &h in &left {
+        post_close(h);
     }
     left.len()
+}
+
+/// The test folders' windows of other programs: never one of this process (issue 1326: a folder the Explorer catch had opened in
+/// rustyfiles itself carries the test folder's name too, and closing it quit the app in the middle of the test).
+fn to_close(wins: &[Win], own_pid: u32) -> Vec<isize> {
+    wins.iter().filter(|w| w.pid != own_pid && is_test_title(&w.title)).map(|w| w.hwnd).collect()
 }
 
 fn is_test_title(title: &str) -> bool {

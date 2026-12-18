@@ -20,6 +20,7 @@ use rf_win::sysstatus::wifi::{Listing, WifiSnapshot};
 pub const WIDTH: f32 = 360.0;
 /// The space between the window's edge and the cards.
 pub const PAD: f32 = 12.0;
+pub const CARD_HORIZONTAL_PADDING: f32 = 24.0;
 pub const GAP: f32 = 10.0;
 pub const TILE_H: f32 = 64.0;
 pub const MEDIA_H: f32 = 88.0;
@@ -32,7 +33,7 @@ pub const HEAD: f32 = 28.0;
 /// The gap between two things of a card's row.
 pub const ROW_GAP: f32 = 8.0;
 /// The inner width of a card (the panel less its padding and the card's own).
-pub const CARD_INNER: f32 = WIDTH - 2.0 * PAD - 24.0;
+pub const CARD_INNER: f32 = WIDTH - 2.0 * PAD - CARD_HORIZONTAL_PADDING;
 /// The line that says who is using the microphone or the camera.
 pub const IN_USE_H: f32 = 20.0;
 /// A detail (the outputs, a tile's list) is one card: this padding round it, a head (its name, and a radio's switch), rows.
@@ -49,6 +50,8 @@ pub const UNFOLD_MS: f32 = 380.0;
 pub const UNFOLD_BOUNCE: f32 = 0.25;
 /// A click on the speaker is the "latest" state for this long, while the audio thread has not yet answered with a snapshot.
 pub const MUTE_PENDING_MS: u64 = 1_000;
+/// Minimum spacing between two volume-preview beeps during rapid wheel scrolling or held arrow keys.
+pub const VOLUME_CHIME_COOLDOWN_MS: u64 = 180;
 /// A slider's width in its card (the card's inner width less the buttons at its ends).
 pub const SLIDER_W: f32 = 240.0;
 
@@ -102,8 +105,9 @@ pub enum Detail {
     Outputs,
     /// The input devices: opens out UPWARDS from the microphone's card.
     Inputs,
-    /// The programs that play now, each with a slider for its own level: opens out UPWARDS from the sound card, by a button of its
-    /// own (issue 22: under the output devices it was two clicks and a scroll away).
+    /// Every output device in use with its own slider, and under it the programs that play there, each with a slider for its own
+    /// level: opens out UPWARDS from the sound card, by a button of its own (issue 22: under the output devices it was two clicks and
+    /// a scroll away).
     Mixer,
     /// A tile's own list: opens out DOWNWARDS from the tiles.
     Wifi,
@@ -355,9 +359,23 @@ impl Unfold {
         self.to == 1.0
     }
 
+    /// Grown panels animate their glass on a spring inside a fixed window, so the host only needs the endpoint; plain pop-ups follow `value(now_ms)` (issue 3295).
+    pub fn host_height(&self, shown: &Shown, growing: bool, now_ms: u64) -> f32 {
+        let t = if growing {
+            if self.opening() { 1.0 } else { 0.0 }
+        } else {
+            self.value(now_ms)
+        };
+        height_at(shown, t)
+    }
+
+    pub fn remaining_ms(&self, now_ms: u64) -> u64 {
+        u64::from(self.settle_ms).saturating_sub(now_ms.saturating_sub(self.started_ms))
+    }
+
     /// It has come to rest.
     pub fn settled(&self, now_ms: u64) -> bool {
-        now_ms.saturating_sub(self.started_ms) >= u64::from(self.settle_ms)
+        self.remaining_ms(now_ms) == 0
     }
 }
 
@@ -384,10 +402,12 @@ pub fn detail_rows(d: Detail, audio: Option<&AudioSnapshot>, mic: Option<&AudioS
 
 /// The state a radio's button shows: what the last press asked for (`ask`: on or off, and how many ms ago) while Windows has not
 /// yet said so, for at most `RADIO_PENDING_MS`; else what Windows says. A radio that cannot be switched shows that, whatever was
-/// pressed.
+/// pressed - except in the moments right after a press: a button is only pressed while the radio is not `Disabled`, and an adapter
+/// that is coming up can say "disabled" (or leave the radio listing, which reads as disabled) for a moment before it answers, so
+/// that word must not take the pressed state back (issue 3228: Bluetooth turned on from the dock vanished or fell back to off until it
+/// had settled).
 pub fn shown_power(actual: Power, ask: Option<(bool, u64)>) -> Power {
     match (actual, ask) {
-        (Power::Disabled, _) => Power::Disabled,
         (_, Some((on, age))) if age < RADIO_PENDING_MS => {
             if on {
                 Power::On
@@ -454,31 +474,64 @@ pub fn swap_width(share: f32, open: f32) -> f32 {
     (HEAD + (open - HEAD) * share).max(0.0)
 }
 
+/// The rows of the mixer's detail, for output devices with `apps[i]` programs playing on device `i`: each device is a section, as in
+/// EarTrumpet's flyout (its name, its own slider, then a row for each of its programs); no device at all is one line that says so.
+/// The way to Windows' own page is the last row.
+pub fn mixer_rows(apps: &[usize]) -> usize {
+    let sections: usize = apps.iter().map(|a| MIXER_DEVICE_ROWS + a).sum();
+    sections.max(1) + 1
+}
+
+/// The rows a device's section has before its programs': its name, and its own slider.
+pub const MIXER_DEVICE_ROWS: usize = 2;
+
+/// What the mixer's slider `slot` is (the sliders counted from the top, each device's own before its programs'), for devices with
+/// `apps[i]` programs each: the device, and the program on it (`None`: the device's own slider). `None` past the last one.
+pub fn mixer_slot(apps: &[usize], slot: usize) -> Option<(usize, Option<usize>)> {
+    let mut at = slot;
+    for (d, &n) in apps.iter().enumerate() {
+        if at == 0 {
+            return Some((d, None));
+        }
+        if at <= n {
+            return Some((d, Some(at - 1)));
+        }
+        at -= n + 1;
+    }
+    None
+}
+
 /// The width the open item of a row of `items` has, when the row is `room` wide: what the others, as round buttons, leave it.
-/// The rows of the mixer's detail for `apps` programs that play: one each, or one line that says there is none, and the way to
-/// Windows' own page.
-pub fn mixer_rows(apps: usize) -> usize {
-    apps.max(1) + 1
-}
-
 pub fn open_width(items: usize, room: f32) -> f32 {
-    room - items.saturating_sub(1) as f32 * (HEAD + ROW_GAP)
+    (room - items.saturating_sub(1) as f32 * (HEAD + ROW_GAP)).max(0.0)
 }
 
-/// The slider's width in an open item: the item less its round button, and no wider than a card's own slider.
-pub fn open_slider(open: f32) -> f32 {
-    (open - HEAD - ROW_GAP).min(SLIDER_W)
+pub fn card_inner_width(panel_width: f32) -> f32 {
+    (panel_width - 2.0 * PAD - CARD_HORIZONTAL_PADDING).max(0.0)
+}
+
+pub fn open_slider(open: f32, room: f32) -> f32 {
+    let max_width = SLIDER_W + (room - CARD_INNER).max(0.0);
+    (open - HEAD - ROW_GAP).clamp(0.0, max_width)
 }
 
 /// The size of the round buttons of the bottom row and the gap between two of them, for `count` buttons in a row `room` wide: the
 /// full size while they fit, smaller and closer when the user shows more than fit.
 pub fn bottom_buttons(count: usize, room: f32) -> (f32, f32) {
+    let room = room.max(0.0);
     let fits = |size: f32, gap: f32| count as f32 * size + count.saturating_sub(1) as f32 * gap <= room;
     if fits(BOTTOM_H, 6.0) {
         return (BOTTOM_H, 6.0);
     }
-    let gap = 4.0;
-    (((room - count.saturating_sub(1) as f32 * gap) / count.max(1) as f32).floor().clamp(20.0, BOTTOM_H), gap)
+    let compact_gap = if room >= count as f32 * 16.0 + count.saturating_sub(1) as f32 * 4.0 {
+        4.0
+    } else {
+        0.0
+    };
+    (
+        ((room - count.saturating_sub(1) as f32 * compact_gap) / count.max(1) as f32).floor().clamp(0.0, BOTTOM_H),
+        compact_gap,
+    )
 }
 
 // ------------------------------------------------------------------ the quick buttons, and what can be hidden
@@ -734,6 +787,17 @@ pub fn bluetooth_tag(s: &BluetoothSnapshot) -> Option<String> {
     s.version.map(str::to_string)
 }
 
+/// What a connected device's row says, as Windows words it: which of its sound can be used now, if that is known (a mouse has none,
+/// and says only that it is connected). The key of the text (`i18n::t`).
+pub fn bt_connected_key(voice: bool, music: bool) -> &'static str {
+    match (voice, music) {
+        (true, true) => "Bağlı · ses, müzik",
+        (true, false) => "Bağlı · ses",
+        (false, true) => "Bağlı · müzik",
+        (false, false) => "Bağlı",
+    }
+}
+
 /// "Bluetooth 5.4", or "Bluetooth".
 pub fn bluetooth_title(s: &BluetoothSnapshot) -> String {
     bluetooth_tag(s).map_or_else(|| "Bluetooth".into(), |t| format!("Bluetooth {t}"))
@@ -875,6 +939,7 @@ pub fn network_icon(g: NetworkGlyph) -> L {
         NetworkGlyph::WiFi(2) => L::WifiHigh,
         NetworkGlyph::WiFi(_) => L::Wifi,
         NetworkGlyph::Other => L::Network,
+        NetworkGlyph::NoInternet => L::GlobeOff,
     }
 }
 
@@ -922,6 +987,28 @@ pub fn battery_icon(s: &BatterySnapshot) -> L {
     }
 }
 
+/// What colour the battery button takes with "show the battery level" on: none while it has enough, green while it charges, orange
+/// and then red as it runs low on the battery (plugged in it is never low: it is filling or full).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatteryTone {
+    Plain,
+    Charging,
+    Low,
+    Critical,
+}
+
+/// The battery's tone, from its last reading. 25 % and 15 % are where the orange and the red start.
+pub fn battery_tone(s: &BatterySnapshot) -> BatteryTone {
+    if s.charging {
+        return BatteryTone::Charging;
+    }
+    match s.percent {
+        Some(p) if !s.on_ac && p <= 15 => BatteryTone::Critical,
+        Some(p) if !s.on_ac && p <= 25 => BatteryTone::Low,
+        _ => BatteryTone::Plain,
+    }
+}
+
 // ------------------------------------------------------------------ the slider
 
 /// What a click on the speaker asks for. `pending` is what the previous click asked for and how many ms ago: until the audio thread
@@ -963,6 +1050,16 @@ pub fn slider_fraction_at(x: f32, left: f32, width: f32) -> f32 {
     let thumb = crate::liquid::SL_REST_W;
     let run = (width - thumb).max(1.0);
     ((x - left - thumb / 2.0) / run).clamp(0.0, 1.0)
+}
+
+/// What a keyboard or wheel step on the volume slider should do about the preview chime, given how many ms ago the last one played:
+/// `None` means play right away; `Some(wait_ms)` means wait `wait_ms` before playing a single trailing chime so rapid steps do not
+/// stutter over each other and the final volume is still heard.
+pub fn volume_chime_delay(since_last_ms: Option<u64>) -> Option<u64> {
+    match since_last_ms {
+        Some(elapsed) if elapsed < VOLUME_CHIME_COOLDOWN_MS => Some(VOLUME_CHIME_COOLDOWN_MS - elapsed),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1184,6 +1281,33 @@ mod tests {
     }
 
     #[test]
+    fn the_output_list_reports_endpoint_heights_when_grown_and_follows_spring_when_plain() {
+        let base = Shown { tiles: 2, media: true, sound: true, ..Default::default() };
+        let list = Shown { detail: Some((Detail::Outputs, 4)), ..base };
+        assert!(height(&list) > height(&base));
+        let mut u = Unfold::folded();
+        u.go(true, 0, true);
+        assert_eq!(u.host_height(&list, true, 0), height(&list));
+        assert_eq!(u.host_height(&list, true, 45), height(&list));
+        let mid_open = u.host_height(&list, false, 60);
+        assert!(mid_open > height(&base) && mid_open < height(&list));
+        u.go(false, 90, true);
+        let end = 90 + u.remaining_ms(90);
+        for ms in [90, 140, 220, end.saturating_sub(1)] {
+            assert_eq!(u.host_height(&list, true, ms), height(&base));
+        }
+        let mid_close = u.host_height(&list, false, 140);
+        assert!(mid_close > height(&base) && mid_close < height(&list));
+        assert_eq!(u.host_height(&list, false, end), height(&base));
+        u.go(true, end, false);
+        assert_eq!(u.host_height(&list, true, end), height(&list));
+        assert_eq!(u.host_height(&list, false, end), height(&list));
+        u.go(false, end, false);
+        assert_eq!(u.host_height(&list, true, end), height(&base));
+        assert_eq!(u.host_height(&list, false, end), height(&base));
+    }
+
+    #[test]
     fn a_detail_opens_on_a_spring_that_swings_a_little_past_and_keeps_its_speed_when_turned_round() {
         let mut u = Unfold::folded();
         assert_eq!((u.value(0), u.settled(0), u.opening()), (0.0, true, false));
@@ -1219,6 +1343,16 @@ mod tests {
         u.go(false, 6, false);
         assert_eq!((u.value(6), u.settled(6), u.opening()), (0.0, true, false));
         assert_eq!((Unfold::open().value(0), Unfold::open().settled(0), Unfold::open().opening()), (1.0, true, true));
+    }
+
+    #[test]
+    fn a_connected_device_says_which_of_its_sound_can_be_used() {
+        let keys = [(true, true), (true, false), (false, true), (false, false)].map(|(voice, music)| bt_connected_key(voice, music));
+        assert_eq!(keys, ["Bağlı · ses, müzik", "Bağlı · ses", "Bağlı · müzik", "Bağlı"]);
+        // each has its own English text
+        for (key, english) in keys.iter().zip(["Connected · voice, music", "Connected · voice", "Connected · music", "Connected"]) {
+            assert!(crate::i18n_en::EN.iter().any(|(tr, en)| tr == key && *en == english), "{key}");
+        }
     }
 
     #[test]
@@ -1331,12 +1465,32 @@ mod tests {
         // the speaker and the microphone beside the list's button: the open one is as wide as a card's own slider with its button
         let sound_room = CARD_INNER - HEAD - ROW_GAP;
         assert_eq!(open_width(2, sound_room), CARD_INNER - 2.0 * (HEAD + ROW_GAP));
-        assert_eq!(open_slider(open_width(1, sound_room)), SLIDER_W, "one alone keeps the slider it had");
-        assert!(open_slider(open_width(2, sound_room)) < SLIDER_W);
+        assert_eq!(open_slider(open_width(1, sound_room), sound_room), SLIDER_W, "one alone keeps the slider it had");
+        assert!(open_slider(open_width(2, sound_room), sound_room) < SLIDER_W);
         // displays: two keep the full slider, each further one takes a button's room from it, and four still have a slider to drag
-        assert_eq!(open_slider(open_width(2, CARD_INNER)), SLIDER_W);
-        assert_eq!(open_slider(open_width(3, CARD_INNER)), SLIDER_W - (HEAD + ROW_GAP));
-        assert!(open_slider(open_width(4, CARD_INNER)) > 150.0);
+        assert_eq!(open_slider(open_width(2, CARD_INNER), CARD_INNER), SLIDER_W);
+        assert_eq!(open_slider(open_width(3, CARD_INNER), CARD_INNER), SLIDER_W - (HEAD + ROW_GAP));
+        assert!(open_slider(open_width(4, CARD_INNER), CARD_INNER) > 150.0);
+        assert_eq!(open_slider(open_width(1, 496.0), 496.0), 424.0);
+        assert_eq!(open_slider(open_width(1, 608.0), 608.0), 536.0);
+        assert_eq!(open_slider(open_width(5, 152.0), 152.0), 0.0);
+        assert_eq!(open_width(5, 24.0), 0.0);
+    }
+
+    #[test]
+    fn the_card_inner_width_tracks_logical_viewport_width_at_each_scale() {
+        assert_eq!(card_inner_width(WIDTH), CARD_INNER);
+        let cases = [
+            (680.0f32, 1.25f32, 496.0),
+            (820.0, 1.25, 608.0),
+            (1088.0, 2.0, 496.0),
+            (1312.0, 2.0, 608.0),
+        ];
+        for (physical_width, scale, expected) in cases {
+            assert_eq!(card_inner_width(physical_width / scale), expected);
+        }
+        assert_eq!(card_inner_width(200.0), 152.0);
+        assert_eq!(card_inner_width(24.0), 0.0);
     }
 
     #[test]
@@ -1350,9 +1504,13 @@ mod tests {
         let (size, gap) = bottom_buttons(11, room);
         assert!(size < BOTTOM_H && size >= 24.0, "{size}");
         assert!(11.0 * size + 10.0 * gap <= room);
+        let (compact_size, compact_gap) = bottom_buttons(11, 176.0);
+        assert_eq!((compact_size, compact_gap), (16.0, 0.0));
+        assert!(11.0 * compact_size + 10.0 * compact_gap <= 176.0);
         // never nothing, never more than the full size
         assert_eq!(bottom_buttons(0, room).0, BOTTOM_H);
-        assert!(bottom_buttons(40, room).0 >= 20.0);
+        let (many_size, many_gap) = bottom_buttons(40, room);
+        assert!(many_size > 0.0 && 40.0 * many_size + 39.0 * many_gap <= room);
     }
 
     #[test]
@@ -1444,7 +1602,10 @@ mod tests {
         // Windows never followed: back to what it says
         assert_eq!(shown_power(Power::Off, Some((true, RADIO_PENDING_MS))), Power::Off);
         // a radio that cannot be switched is not shown as switched
-        assert_eq!(shown_power(Power::Disabled, Some((true, 0))), Power::Disabled);
+        assert_eq!(shown_power(Power::Disabled, None), Power::Disabled);
+        assert_eq!(shown_power(Power::Disabled, Some((true, RADIO_PENDING_MS))), Power::Disabled);
+        // ...but an adapter coming up says "disabled" for a moment right after the press: the pressed state stays (issue 3228)
+        assert_eq!(shown_power(Power::Disabled, Some((true, 1_500))), Power::On);
     }
 
     #[test]
@@ -1545,6 +1706,7 @@ mod tests {
     fn every_symbol_follows_its_state() {
         assert_eq!(network_icon(NetworkGlyph::Off), L::WifiOff);
         assert_eq!(network_icon(NetworkGlyph::Ethernet), L::EthernetPort);
+        assert_eq!(network_icon(NetworkGlyph::NoInternet), L::GlobeOff, "issue 1325: Windows' globe for no internet");
         let steps: Vec<L> = (0..=3).map(|s| network_icon(NetworkGlyph::WiFi(s))).collect();
         assert_eq!(steps, vec![L::WifiZero, L::WifiLow, L::WifiHigh, L::Wifi]);
         assert_eq!(volume_icon(VolumeGlyph::Muted), L::VolumeX);
@@ -1611,18 +1773,29 @@ mod tests {
     #[test]
     fn the_pointer_maps_to_the_slider_the_way_the_thumb_is_placed() {
         // the inverse of liquid::slider_layout: the thumb's centre travels half a resting thumb in from both edges
-        let (left, w) = (100.0, 240.0);
         let half = crate::liquid::SL_REST_W / 2.0;
-        assert_eq!(slider_fraction_at(left + half, left, w), 0.0);
-        assert_eq!(slider_fraction_at(left + w - half, left, w), 1.0);
-        assert_eq!(slider_fraction_at(left - 50.0, left, w), 0.0, "left of the box");
-        assert_eq!(slider_fraction_at(left + w + 50.0, left, w), 1.0, "right of the box");
-        for frac in [0.0f32, 0.25, 0.5, 0.99, 1.0] {
-            let centre = left + crate::liquid::slider_layout(w, frac).centre(false);
-            assert!((slider_fraction_at(centre, left, w) - frac).abs() < 1e-4, "{frac}");
+        for (left, width) in [(100.0, 240.0), (940.0, 424.0)] {
+            assert_eq!(slider_fraction_at(left + half, left, width), 0.0);
+            assert_eq!(slider_fraction_at(left + width - half, left, width), 1.0);
+            assert_eq!(slider_fraction_at(left - 50.0, left, width), 0.0, "left of the box");
+            assert_eq!(slider_fraction_at(left + width + 50.0, left, width), 1.0, "right of the box");
+            for frac in [0.0f32, 0.25, 0.5, 0.99, 1.0] {
+                let centre = left + crate::liquid::slider_layout(width, frac).centre(false);
+                assert!((slider_fraction_at(centre, left, width) - frac).abs() < 1e-4, "{frac}");
+            }
         }
         // a box narrower than the thumb does not divide by zero
         assert!(slider_fraction_at(5.0, 0.0, 0.0).is_finite());
+    }
+
+    #[test]
+    fn volume_chime_plays_at_once_past_cooldown_and_defers_rapid_steps() {
+        assert_eq!(volume_chime_delay(None), None);
+        assert_eq!(volume_chime_delay(Some(0)), Some(VOLUME_CHIME_COOLDOWN_MS));
+        assert_eq!(volume_chime_delay(Some(50)), Some(VOLUME_CHIME_COOLDOWN_MS - 50));
+        assert_eq!(volume_chime_delay(Some(VOLUME_CHIME_COOLDOWN_MS - 1)), Some(1));
+        assert_eq!(volume_chime_delay(Some(VOLUME_CHIME_COOLDOWN_MS)), None);
+        assert_eq!(volume_chime_delay(Some(VOLUME_CHIME_COOLDOWN_MS + 500)), None);
     }
 
     #[test]
@@ -1649,15 +1822,46 @@ mod tests {
 
 #[cfg(test)]
 mod mixer_tests {
-    use super::{Detail, detail_rows, mixer_rows};
+    use super::{Detail, detail_rows, mixer_rows, mixer_slot};
 
-    /// The mixer opens from the sound card like the lists of devices, and its rows are the programs that play.
+    /// The mixer opens from the sound card like the lists of devices, and its rows are the devices' sections.
     #[test]
     fn the_mixer_is_a_detail_of_its_own_above_the_sound_card() {
         assert!(Detail::Mixer.upwards());
         assert_eq!(detail_rows(Detail::Mixer, None, None, None, None, None), 0, "its rows are counted by the panel, which holds the programs");
-        assert_eq!(mixer_rows(0), 2, "nothing plays: a line that says so, and the way to Windows' page");
-        assert_eq!(mixer_rows(1), 2);
-        assert_eq!(mixer_rows(5), 6);
+        assert_eq!(mixer_rows(&[]), 2, "no device read yet: a line that says so, and the way to Windows' page");
+        assert_eq!(mixer_rows(&[0]), 3, "a device nothing plays on: its name and its own slider");
+        assert_eq!(mixer_rows(&[5]), 8);
+        assert_eq!(mixer_rows(&[2, 0, 1]), 4 + 2 + 3 + 1, "the heads of the sections are rows too, so the panel scrolls in time");
+    }
+
+    #[test]
+    fn a_mixer_slider_is_a_device_s_own_or_one_of_its_programs() {
+        let apps = [2, 0, 1];
+        let all: Vec<_> = (0..7).map(|s| mixer_slot(&apps, s)).collect();
+        assert_eq!(all, [Some((0, None)), Some((0, Some(0))), Some((0, Some(1))), Some((1, None)), Some((2, None)), Some((2, Some(0))), None]);
+        assert_eq!(mixer_slot(&[], 0), None);
+        assert_eq!(mixer_slot(&[0], 1), None);
+    }
+}
+
+#[cfg(test)]
+mod battery_tone_tests {
+    use super::{BatteryTone, battery_tone};
+    use rf_win::sysstatus::power::BatterySnapshot;
+
+    fn b(percent: u8, charging: bool, on_ac: bool) -> BatterySnapshot {
+        BatterySnapshot { present: true, percent: Some(percent), charging, on_ac, ..Default::default() }
+    }
+
+    /// A user on Discord (2026-12-05): the white icon gave no warning before the laptop ran out.
+    #[test]
+    fn the_battery_turns_orange_then_red_only_on_the_battery() {
+        assert_eq!(battery_tone(&b(80, false, false)), BatteryTone::Plain);
+        assert_eq!(battery_tone(&b(25, false, false)), BatteryTone::Low);
+        assert_eq!(battery_tone(&b(15, false, false)), BatteryTone::Critical);
+        assert_eq!(battery_tone(&b(10, true, true)), BatteryTone::Charging, "charging wins over low");
+        assert_eq!(battery_tone(&b(10, false, true)), BatteryTone::Plain, "plugged in but not charging: not a warning");
+        assert_eq!(battery_tone(&BatterySnapshot { present: true, ..Default::default() }), BatteryTone::Plain, "no reading");
     }
 }

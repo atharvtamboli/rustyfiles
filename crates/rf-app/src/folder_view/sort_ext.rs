@@ -317,14 +317,14 @@ impl FolderView {
     /// Whether the sync column can show here: switched on in Settings and a folder with cloud files
     /// (the same test `visible_cols` makes, without the width the pane has).
     fn sync_column_possible(&self, cx: &App) -> bool {
-        const PINNED: u32 = sortkeys::ATTR_PINNED;
         if !self.col_prefs(cx).sync || self.location().path().is_none() {
             return false;
         }
         match self.cloud_cache.get() {
             Some((g, any)) if g == self.entries_gen => any,
             _ => {
-                let any = self.entries.iter().any(|e| e.is_cloud_placeholder() || e.attrs & PINNED != 0);
+                // (the Cloud Files tag too, as in `visible_cols`: issue 1719)
+                let any = self.entries.iter().any(|e| sortkeys::sync_rank(e) != sortkeys::SYNC_NONE);
                 self.cloud_cache.set(Some((self.entries_gen, any)));
                 any
             }
@@ -342,8 +342,8 @@ impl FolderView {
 
     /// A details header cell that sorts by `key` (the columns that did not sort before: tags, sync).
     pub(super) fn sortx_header(&self, id: &'static str, label: &'static str, width: f32, key: SortKey, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let active = self.sort.key == key && !self.props.sort_active();
-        let arrow = if self.sort.dir == SortDir::Asc { L::ChevronUp } else { L::ChevronDown };
+        let place = self.header_sort_place(key);
+        let active = place.is_some();
         h_flex()
             .id(id)
             .h_full()
@@ -353,14 +353,34 @@ impl FolderView {
             .w(px(width))
             .flex_shrink_0()
             .overflow_hidden()
-            .rounded(theme::RADIUS_SM)
             .cursor_pointer()
             .hover(|s| s.bg(p.hover))
             .text_color(if active { p.text } else { p.text_secondary })
             .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(label))
-            .when(active, |d| d.child(Icon::new(arrow).size(px(12.)).flex_shrink_0().text_color(p.text_secondary)))
-            .on_click(cx.listener(move |this, _, _, cx| this.set_sort(key, cx)))
+            .when_some(place, |d, place| d.child(self.sort_mark(place, p)))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if ev.modifiers().shift { this.set_sort_added(key, cx) } else { this.set_sort(key, cx) }
+            }))
             .relative()
+    }
+
+    /// Where a header's column stands in the sort (0 = first key), with its direction; None when the column does not sort. A sort by
+    /// a property column leaves the fixed headers unmarked.
+    pub(super) fn header_sort_place(&self, key: SortKey) -> Option<(usize, SortDir)> {
+        if self.props.sort_active() {
+            return None;
+        }
+        self.sort.place_of(&self.sort_then, key)
+    }
+
+    /// The arrow of a sorting header, and the key's number (1, 2, 3) beside it once more than one column sorts.
+    pub(super) fn sort_mark(&self, place: (usize, SortDir), p: &Palette) -> Div {
+        let arrow = if place.1 == SortDir::Asc { L::ChevronUp } else { L::ChevronDown };
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .child(Icon::new(arrow).size(px(12.)).flex_shrink_0().text_color(p.text_secondary))
+            .when(!self.sort_then.is_empty(), |d| d.child(div().text_size(px(10.)).text_color(p.text_secondary).child(format!("{}", place.0 + 1))))
     }
 }
 

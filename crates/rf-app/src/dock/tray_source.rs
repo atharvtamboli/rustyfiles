@@ -159,6 +159,12 @@ pub fn report_icon_rects(rects: &[(IconKey, Rect)]) {
     }
 }
 
+pub fn report_fallback_rect(rect: Option<Rect>) {
+    if !fake::on() {
+        super::tray_feed::report_fallback_rect(rect);
+    }
+}
+
 /// The milliseconds after which the fake source moves the keyboard to the strip (`None` when not asked, or not in fake mode).
 pub fn fake_focus_after_ms() -> Option<u64> {
     if !fake::on() {
@@ -291,6 +297,10 @@ mod fake {
     }
 
     pub fn click(key: IconKey, click: TrayClick) -> bool {
+        // (a hover is not a click: it is neither counted nor logged)
+        if matches!(click.kind, ClickKind::HoverIn | ClickKind::HoverMove | ClickKind::HoverOut) {
+            return icons().iter().any(|f| f.key == key && f.id == click.id);
+        }
         let (known, changed, callbacks, n) = with(|s| {
             let known = icons().iter().any(|f| f.key == key && f.id == click.id);
             let changed = s.model.click(key, click.clone());

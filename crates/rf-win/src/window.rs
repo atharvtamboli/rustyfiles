@@ -147,11 +147,38 @@ pub fn set_rounded_no_border(hwnd: isize) {
     }
 }
 
+/// The colour of the thin border Windows 11 draws around this window, as a COLORREF (0x00BBGGRR).
+pub fn set_border_color(hwnd: isize, colorref: u32) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
+    unsafe {
+        let _ = DwmSetWindowAttribute(HWND(hwnd as *mut _), DWMWA_BORDER_COLOR, &colorref as *const _ as _, std::mem::size_of::<u32>() as u32);
+    }
+}
+
 pub fn set_dark_mode(hwnd: isize, dark: bool) {
     use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     let v: i32 = dark as i32;
     unsafe {
         let _ = DwmSetWindowAttribute(HWND(hwnd as *mut _), DWMWA_USE_IMMERSIVE_DARK_MODE, &v as *const _ as _, std::mem::size_of::<i32>() as u32);
+    }
+}
+
+/// Draws an inactive window as if it were active, its Mica or Acrylic included: Windows draws an inactive window's material
+/// flat grey.
+pub fn look_active(hwnd: isize) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_NCACTIVATE};
+    unsafe {
+        SendMessageW(HWND(hwnd as *mut _), WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
+    }
+}
+
+/// A cloaked window counts as visible to its app (it is drawn and laid out) but DWM does not put it on screen.
+pub fn set_cloaked(hwnd: isize, cloaked: bool) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+    let v: i32 = cloaked as i32;
+    unsafe {
+        let _ = DwmSetWindowAttribute(HWND(hwnd as *mut _), DWMWA_CLOAK, &v as *const _ as _, std::mem::size_of::<i32>() as u32);
     }
 }
 
@@ -246,10 +273,16 @@ pub fn enable(hwnd: isize) {
 /// The owner is enabled first. The asking app disabled it for the dialog and enables it again only once our answer reaches it,
 /// which can be after our window is gone: a disabled owner can't take the foreground, so Windows gave it to another app and the
 /// browser fell behind it (Firefox, whose dialogs run in a helper process that can't take the foreground back itself).
-pub fn hand_foreground(owner: isize) {
+///
+/// The foreground goes to the owner's top-level window. WHY (a Discord report, 2026-12-04, Zen browser: "Cancel download file
+/// minimized the browser"; its log named a different owner window for every dialog, never the one in front): a Firefox-based
+/// browser gives a dialog a small hidden CHILD window of its own as the owner, made for that one dialog and destroyed after it.
+/// A child window cannot be the foreground window, so the browser did not get the foreground back and the window behind it came
+/// to the front when ours closed. Returns the window the foreground was handed to and whether Windows took it, for the log.
+pub fn hand_foreground(owner: isize) -> (isize, bool) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-    use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GA_ROOT, GetAncestor, GetWindowThreadProcessId, SetForegroundWindow};
     unsafe {
         let h = HWND(owner as *mut _);
         let mut pid = 0u32;
@@ -258,7 +291,21 @@ pub fn hand_foreground(owner: isize) {
             let _ = AllowSetForegroundWindow(pid);
         }
         let _ = EnableWindow(h, true);
-        let _ = SetForegroundWindow(h);
+        let root = GetAncestor(h, GA_ROOT);
+        let top = if root.is_invalid() { h } else { root };
+        if top != h {
+            let _ = EnableWindow(top, true);
+        }
+        (top.0 as isize, SetForegroundWindow(top).as_bool())
+    }
+}
+
+pub fn reveal_workspace(hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_SHOW, ShowWindowAsync};
+    let window = HWND(hwnd as *mut _);
+    if hwnd != 0 && !unsafe { IsWindowVisible(window) }.as_bool() {
+        unsafe { let _ = ShowWindowAsync(window, SW_SHOW); }
     }
 }
 
@@ -430,4 +477,90 @@ pub fn exists(hwnd: isize) -> bool {
 /// The window in front (0 when none).
 pub fn foreground() -> isize {
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize }
+}
+
+/// Puts `hwnd` right behind `behind` in the z-order (nothing else changes: not its place, size or activation). `behind` 0 or gone:
+/// nothing is done.
+pub fn place_behind(hwnd: isize, behind: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos};
+    if behind == 0 || !exists(behind) {
+        return;
+    }
+    unsafe {
+        let _ = SetWindowPos(HWND(hwnd as *mut _), Some(HWND(behind as *mut _)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+}
+
+/// Makes a popup window click-through (`WS_EX_TRANSPARENT`) so mouse events pass through to the window underneath.
+pub fn set_click_through(hwnd: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, WS_EX_TRANSPARENT};
+    let h = HWND(hwnd as *mut _);
+    unsafe {
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let _ = SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_TRANSPARENT.0) as isize);
+    }
+}
+
+/// Screen rectangle `[left, top, right, bottom]` of `hwnd` in device px (`None` when invalid).
+pub fn rect_of(hwnd: isize) -> Option<[i32; 4]> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut r).ok()? };
+    Some([r.left, r.top, r.right, r.bottom])
+}
+
+/// Scale factor (e.g. `1.0`, `1.25`, `1.5`, `2.0`) of the monitor nearest screen point `(x, y)` (device px).
+pub fn scale_at_screen(x: i32, y: i32) -> f32 {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let (mut dx, mut dy) = (96u32, 96u32);
+        if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok() && dx > 0 {
+            dx as f32 / 96.0
+        } else {
+            1.0
+        }
+    }
+}
+
+/// Raises `hwnd` to the top of the Z-order without activating it or stealing keyboard/mouse capture.
+pub fn raise_no_activate(hwnd: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
+    unsafe {
+        let _ = SetWindowPos(HWND(hwnd as *mut _), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// Topmost visible, non-cloaked root window containing screen point `(x, y)` (device px), skipping `skip` (`0` when none).
+/// Walks Z-order without sending `WM_NCHITTEST` so it is safe while another window is dragging.
+pub fn root_window_at_screen_excluding(x: i32, y: i32, skip: isize) -> isize {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_HWNDNEXT, GetTopWindow, GetWindow, GetWindowRect, IsIconic, IsWindowVisible, WS_EX_TRANSPARENT,
+    };
+    unsafe {
+        let mut h = GetTopWindow(None).unwrap_or_default();
+        while !h.0.is_null() {
+            let raw = h.0 as isize;
+            if raw != skip && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() {
+                let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+                if ex & WS_EX_TRANSPARENT.0 == 0 {
+                    let mut cloaked: u32 = 0;
+                    let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), std::mem::size_of::<u32>() as u32);
+                    if cloaked == 0 {
+                        let mut r = RECT::default();
+                        if GetWindowRect(h, &mut r).is_ok() && x >= r.left && x < r.right && y >= r.top && y < r.bottom {
+                            return raw;
+                        }
+                    }
+                }
+            }
+            h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
+        }
+    }
+    0
 }

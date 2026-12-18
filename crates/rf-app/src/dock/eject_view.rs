@@ -6,8 +6,8 @@
 //! off the UI thread) and kept in [`Removables`]; this view draws them and ejects one the way the file manager does
 //! (`rf_win::volume::eject`: the shell's own verb, on the shell thread).
 //!
-//! NOT COVERED YET: a USB hard disk reports itself as a fixed drive and the other hot-plug devices Windows' own list has are not
-//! drives at all; only what `rf_win::volume::removable_drives` gives is here.
+//! NOT COVERED YET: the other hot-plug devices Windows' own list has (a webcam, say) are not drives at all; only what
+//! `rf_win::volume::removable_drives` gives is here (an external hard disk or SSD is, since issue 2737).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -165,8 +165,8 @@ impl EjectView {
         if self.popup.is_none() && self.shown {
             // an island growing into this panel: its glass is a shape in the window that the growth moves (grow_host.rs)
             self.popup = Some(match super::grow_host::shape_for_attach(super::panel::EJECT, cx) {
-                Some((shape, radius)) => PopupGlass::start_panel_shaped(self.hwnd, dark, shape, radius),
-                None => PopupGlass::start_panel(self.hwnd, dark),
+                Some((shape, radius)) => PopupGlass::start_dock_panel_shaped(self.hwnd, dark, shape, radius),
+                None => PopupGlass::start_dock_panel(self.hwnd, dark),
             });
             self._watch = Some(glass_watch::watch(cx, |this: &mut Self| this.popup.as_mut()));
         }
@@ -198,6 +198,7 @@ impl EjectView {
             r.busy = Some(letter);
             r.failed = None;
         });
+        let label = drives(cx).into_iter().find(|(l, _)| *l == letter).map(|(_, n)| n).unwrap_or_default();
         cx.spawn(async move |_, cx| {
             let done = cx
                 .background_executor()
@@ -206,12 +207,29 @@ impl EjectView {
             let failed = !matches!(done, Some(Ok(())));
             if failed {
                 log::warn!("dock: a drive could not be removed safely: {done:?}");
+                crate::log_drive_holders(letter);
             }
-            let now = cx.background_executor().spawn(async { read_drives() }).await;
+            // Windows takes the drive away a moment after it says yes: looked at at once, a removal that worked looked failed (issue 622)
+            let now = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut now = read_drives();
+                    let until = Instant::now() + Duration::from_secs(6);
+                    while !failed && now.iter().any(|(l, _)| *l == letter) && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(250));
+                        now = read_drives();
+                    }
+                    now
+                })
+                .await;
             cx.update(|cx| {
                 // (a drive that is still there after a removal that "worked" is in use after all)
                 let still = now.iter().any(|(l, _)| *l == letter);
                 let left = now.len();
+                // HyperIsland says the drive may be pulled out now
+                if !failed && !still {
+                    super::hyperisland::sources::push(rf_win::dock::hyperisland::Activity::SafeToRemove { letter, label: label.clone() }, cx);
+                }
                 cx.update_global::<Removables, _>(|r, _| {
                     r.busy = None;
                     r.failed = (failed || still).then(|| (letter, Instant::now()));
@@ -239,7 +257,7 @@ impl Render for EjectView {
         let (pal, _) = super::host::frame_palette(&self.island, window);
         let look = Look::of(pal);
         let grown = super::grow_host::view_frame(super::panel::EJECT, cx);
-        let fill = glass_watch::panel_fill(look.dark, grown.map_or_else(|| self.popup.as_ref().is_none_or(|g| g.fallback()), |g| g.plain));
+        let fill = glass_watch::dock_panel_fill(look.dark, grown.map_or_else(|| self.popup.as_ref().is_none_or(|g| g.fallback()), |g| g.plain));
         let frame = match (self.anim, grown) {
             (_, Some(_)) | (None, None) => geo::Frame { opacity: 1.0, drop_px: 0.0, done: true },
             (Some((t, opening)), None) => geo::frame(t.elapsed().as_millis() as u32, opening, crate::settings::animations()),

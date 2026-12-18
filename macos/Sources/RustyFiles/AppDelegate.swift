@@ -13,7 +13,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         setShowSystemFiles(show: AppSettings.showSystemFiles)
         Updater.start()
+        Support.countStart()
+        StateAPI.apply()
+        AppIcon.apply()
+        // HyperDownload's browser host follows the installed program (and a browser installed since)
+        if ProcessInfo.processInfo.environment["RF_SELFTEST"] == nil { DispatchQueue.global(qos: .utility).async { HyperDownload.registerBrowserHost() } }
         GlobalHotKey.apply()
+        Shortcuts.installMouseMonitor()
         MountWatcher.start()
         // sizes and dates speak the interface's language ("bayt", decimal comma)
         setEnglish(on: !AppSettings.speaksTurkish)
@@ -21,6 +27,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setFormatWords(language: Bundle.main.preferredLocalizations.first ?? "en",
                        now: String(localized: "just now"), minute: String(localized: "{n} min ago"),
                        hour: String(localized: "{n} h ago"), day: String(localized: "{n} d ago"))
+        // the shared crates' own texts (archive errors, file operations) in the interface's language (issue 1225)
+        let language = Bundle.main.preferredLocalizations.first ?? "en"
+        if language != "tr", let url = Bundle.main.url(forResource: "core-texts", withExtension: "json"),
+            let all = (try? Data(contentsOf: url)).flatMap({ try? JSONDecoder().decode([String: [String: String]].self, from: $0) }),
+            let texts = all[language] ?? all[String(language.prefix(2))] ?? all["en"] {
+            setCoreTexts(texts: texts)
+        }
         AppSettings.apply()
         // RF_NOFERRY (development): a second copy of the app must not join the network as this Mac
         if ProcessInfo.processInfo.environment["RF_NOFERRY"] == nil { FerryService.shared.startIfEnabled() }
@@ -133,6 +146,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 wc.openSettings(nil)
                 let page = env.split(separator: ":").dropFirst().first.map(String.init) ?? ""
                 if let p = SettingsPage.allCases.first(where: { "\($0)" == page }) { wc.showSettingsPage(p) }
+            } else if env == "downloads" {
+                // RF_START=downloads: HyperDownload's page
+                openWindow(at: BrowserTab.downloadsURL)
             } else if let env, env.hasPrefix("diskusage:") {
                 // RF_START=diskusage:<folder>
                 openWindow(at: BrowserTab.diskUsageURL(URL(fileURLWithPath: String(env.dropFirst("diskusage:".count)))))
@@ -231,6 +247,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Folders dropped on the Dock icon or opened with `open -a rustyfiles <folder>`.
     func application(_ application: NSApplication, open urls: [URL]) {
+        // a magnet link (a browser hands it over) or a .torrent file: a download with HyperDownload
+        let downloads = urls.filter { $0.scheme == "magnet" || ($0.isFileURL && $0.pathExtension.lowercased() == "torrent") }
+        if !downloads.isEmpty { download(downloads) }
+        let urls = urls.filter { u in !downloads.contains(u) }
         // several folders at once (a selection opened from Finder, `open -a rustyfiles a b`)
         // open as tabs of one window, as the Windows app does with its command line (125);
         // ones that are gone are passed over
@@ -258,6 +278,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 target = openWindow(at: url)
             }
         }
+    }
+
+    /// Magnet links and .torrent files given to rustyfiles: HyperDownload takes them, into the
+    /// Downloads folder; when it is not installed, Settings › Add-ons is offered.
+    private func download(_ items: [URL]) {
+        guard HyperDownload.isInstalled else {
+            NSApp.activate()
+            let a = NSAlert()
+            a.messageText = String(localized: "Torrents and magnet links are downloaded with HyperDownload")
+            a.informativeText = String(localized: "HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.")
+            a.addButton(withTitle: String(localized: "Open Add-ons"))
+            a.addButton(withTitle: String(localized: "Cancel"))
+            if a.runModal() == .alertFirstButtonReturn {
+                let w = frontController ?? openWindow(at: BrowserTab.homeURL)
+                w.openSettings(page: .addons)
+                w.window?.makeKeyAndOrderFront(nil)
+            }
+            return
+        }
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        for u in items {
+            HyperDownload.download(u.scheme == "magnet" ? .link(u.absoluteString) : .torrentFile(u), into: dir)
+        }
+        if frontController == nil { openWindow(at: dir) }
+        NSApp.activate()
     }
 
     // MARK: windows

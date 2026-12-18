@@ -40,6 +40,9 @@ fn commands() -> Vec<Cmd> {
         cmd!("Yeni sekme", "Ctrl+T", L::Plus, NewTab),
         cmd!("Yeni pencere", "Ctrl+N", L::AppWindow, NewWindow),
         cmd!("Sekmeyi kapat", "Ctrl+W", L::X, CloseTab),
+        // (in the list so that Settings › Keyboard shortcuts shows them and they can be given other keys: issue 1066)
+        cmd!("Sonraki sekme", "Ctrl+Tab", L::ChevronRight, NextTab),
+        cmd!("Önceki sekme", "Ctrl+Shift+Tab", L::ChevronLeft, PrevTab),
         cmd!("Sekmeyi çoğalt", "Ctrl+Shift+K", L::Copy, DuplicateTab),
         cmd!("Diğer sekmeleri kapat", "", L::X, CloseOtherTabs),
         cmd!("Tüm sekmeleri kapat", "", L::X, CloseAllTabs),
@@ -60,26 +63,44 @@ fn commands() -> Vec<Cmd> {
         cmd!("Geri dönüşüm kutusu", "", L::Trash, GoRecycleBin),
         cmd!("Adres çubuğuna git", "Ctrl+L", L::TextCursorInput, FocusAddress),
         cmd!("Ara", "Ctrl+F", L::Search, FocusSearch),
+        cmd!("Bu klasörü filtrele", "Ctrl+Shift+F", L::ListFilter, ToggleFilter),
         cmd!("Gizli öğeleri göster/gizle", "Ctrl+H", L::Eye, ToggleHidden),
         cmd!("Detay görünümü", "Ctrl+Shift+1", L::List, ViewDetails),
         cmd!("Izgara görünümü", "Ctrl+Shift+2", L::LayoutGrid, ViewGrid),
         cmd!("Sütun görünümü", "Ctrl+Shift+3", L::Columns3, ViewColumns),
         cmd!("Kart görünümü", "Ctrl+Shift+4", L::LayoutList, ViewCards),
         cmd!("Liste görünümü", "Ctrl+Shift+5", L::TextAlignJustify, ViewList),
+        cmd!("Fotoğraf görünümü", "Ctrl+Shift+6", L::Images, ViewPhotos),
         cmd!("Simgeleri büyüt", "Ctrl+=", L::ZoomIn, ZoomIn),
         cmd!("Rafa ekle", "Ctrl+Shift+S", L::Inbox, AddToShelf),
         cmd!("Rafı göster/gizle", "", L::Inbox, ToggleShelf),
         cmd!("Tam ekran", "F11", L::Maximize, ToggleFullscreen),
         cmd!("Her zaman üstte", "", L::Pin, ToggleAlwaysOnTop),
         cmd!("Kompakt görünüm", "", L::PictureInPicture2, ToggleCompactOverlay),
+        cmd!("Tek tıklama ile açmayı değiştir", "", L::MousePointer, ToggleSingleClick),
         cmd!("Klasör takma adına git", "@", L::AtSign, GoToFolderAlias),
         cmd!("Geçmiş klasörlerde ara", "Ctrl+P", L::Clock, SearchFolderHistory),
         cmd!("Sekmelerde ara", "Ctrl+Shift+A", L::PanelTop, SearchTabs),
-        cmd!("Sağa döndür", "", L::RotateCw, RotateRight),
-        cmd!("Sola döndür", "", L::RotateCcw, RotateLeft),
+        cmd!("Quick jump", "Ctrl+G", L::FolderOpen, QuickJump),
+        cmd!("Sağa döndür", "", L::RotateCwSquare, RotateRight),
+        cmd!("Sola döndür", "", L::RotateCcwSquare, RotateLeft),
         cmd!("Simgeleri küçült", "Ctrl+-", L::ZoomOut, ZoomOut),
+        cmd!("Ada göre sırala, A'dan Z'ye", "", L::ArrowUpDown, SortNameAToZ),
+        cmd!("Ada göre sırala, Z'den A'ya", "", L::ArrowUpDown, SortNameZToA),
+        cmd!("Değiştirme tarihine göre sırala, en yeni önce", "", L::ArrowUpDown, SortModifiedNewestFirst),
+        cmd!("Değiştirme tarihine göre sırala, en eski önce", "", L::ArrowUpDown, SortModifiedOldestFirst),
+        cmd!("Oluşturma tarihine göre sırala, en yeni önce", "", L::ArrowUpDown, SortCreatedNewestFirst),
+        cmd!("Oluşturma tarihine göre sırala, en eski önce", "", L::ArrowUpDown, SortCreatedOldestFirst),
+        cmd!("Türe göre sırala, A'dan Z'ye", "", L::ArrowUpDown, SortTypeAToZ),
+        cmd!("Türe göre sırala, Z'den A'ya", "", L::ArrowUpDown, SortTypeZToA),
+        cmd!("Boyuta göre sırala, en büyük önce", "", L::ArrowUpDown, SortSizeLargestFirst),
+        cmd!("Boyuta göre sırala, en küçük önce", "", L::ArrowUpDown, SortSizeSmallestFirst),
         cmd!("Çift panel aç/kapat", "Ctrl+Shift+D", L::Columns2, ToggleDualPane),
         cmd!("Panel değiştir", "F6", L::ArrowLeftRight, SwitchPane),
+        cmd!("Panelleri karşılaştır", "Shift+F2", L::GitCompareArrows, ComparePanes),
+        cmd!("Panellerin içeriklerini de karşılaştır", "", L::FileDiff, CompareContents),
+        cmd!("Alt klasörleri de karşılaştır aç/kapat", "", L::FolderTree, CompareSubfolders),
+        cmd!("Farklı olanları seç", "", L::ListChecks, SelectCompareDifferences),
         cmd!("Bölmeyi yan yana böl", "", L::Columns2, SplitPaneSideBySide),
         cmd!("Bölmeyi üst üste böl", "", L::Rows2, SplitPaneStacked),
         cmd!("Etkin bölmeyi kapat", "Ctrl+Shift+W", L::X, CloseActivePane),
@@ -109,6 +130,8 @@ fn commands() -> Vec<Cmd> {
         cmd!("Diğer panele taşı", "Shift+F6", L::MoveRight, MoveToOtherPane),
         cmd!("Geri al", "Ctrl+Z", L::Undo2, Undo),
         cmd!("Yolu kopyala", "Ctrl+Shift+C", L::Link, CopyPath),
+        cmd!("Adı kopyala", "", L::ClipboardCopy, CopyName),
+        cmd!("Adı uzantısız kopyala", "", L::TextCursorInput, CopyNameWithoutExtension),
         cmd!("Birlikte aç…", "", L::AppWindow, OpenWith),
         cmd!("Özellikler", "Alt+Enter", L::Info, Properties),
         cmd!("Sağ tık menüsü", "Shift+F10", L::Menu, ShowContextMenu),
@@ -125,11 +148,6 @@ pub fn shortcut_entries() -> Vec<(&'static str, &'static str, String)> {
             (c.label, c.keys, name)
         })
         .collect()
-}
-
-#[allow(dead_code)]
-pub fn shortcut_list() -> Vec<(&'static str, &'static str)> {
-    commands().into_iter().filter(|c| !c.keys.is_empty()).map(|c| (c.label, c.keys)).collect()
 }
 
 pub enum PaletteEvent {
@@ -241,12 +259,23 @@ fn as_path(q: &str) -> Option<PathBuf> {
 /// The rows matching `query`, best first. Commands: every one while nothing is typed; past folders join them once something is
 /// typed (at most [`FOLDERS_AMONG_COMMANDS`], a command first when both match as well). Folder mode: past folders only.
 /// The tabs matching `q` (lower case), best first; every tab, open ones first, while nothing is typed.
+/// How well a tab with this name and path matches the lowercase query `q`: the name counts a little more than the path. Words
+/// separated by spaces each have to match the name or the path, in any order (discussion 1101: "llo rld tyf" found nothing, the
+/// spaces were part of the one piece looked for).
+fn tab_score(label: &str, detail: &str, q: &str) -> Option<i32> {
+    let one = |w: &str| score(label, w).map(|s| s + 10).into_iter().chain(score(detail, w)).max();
+    if !q.contains(char::is_whitespace) {
+        return one(q);
+    }
+    q.split_whitespace().map(one).sum::<Option<i32>>()
+}
+
 fn filter_tabs(tabs: &[TabEntry], q: &str) -> Vec<Row> {
     let mut by: Vec<(i32, usize)> = tabs
         .iter()
         .enumerate()
         .filter_map(|(i, t)| {
-            let s = score(&t.label, q).map(|s| s + 10).into_iter().chain(score(&t.detail, q)).max()?;
+            let s = tab_score(&t.label, &t.detail, q)?;
             Some((s - if t.closed { 1 } else { 0 }, i))
         })
         .collect();
@@ -502,7 +531,7 @@ impl Render for CommandPalette {
 
 #[cfg(test)]
 mod tests {
-    use super::{PaletteMode, Row, as_path, commands, filter, offered, score};
+    use super::{PaletteMode, Row, as_path, commands, filter, offered, score, tab_score};
 
     /// The tab search lists every tab that matches; commands and folders keep to what shows at once (issue 79).
     #[test]
@@ -566,6 +595,16 @@ mod tests {
         assert_eq!(folders(&all), [r"D:\Projeler\rustyfiles", r"C:\Users\me\Downloads", r"C:\Windows"]);
         assert_eq!(all.len(), 3, "no commands");
         assert_eq!(folders(&filter(PaletteMode::Folders, &cmds, &v, "rusty")), [r"D:\Projeler\rustyfiles"]);
+    }
+
+    /// Discussion 1101: words separated by spaces each have to match the tab's name or its path, in any order.
+    #[test]
+    fn a_tab_is_found_by_several_words_in_any_order() {
+        let path = r"D:\rustyfiles\Hello World";
+        assert!(tab_score("Hello World", path, "llo rld tyf").is_some());
+        assert!(tab_score("Hello World", path, "tyf llo").is_some(), "any order");
+        assert!(tab_score("Hello World", path, "llo xyz").is_none(), "every word must match");
+        assert_eq!(tab_score("Downloads", r"C:\Users\me\Downloads", "down"), Some(score("Downloads", "down").unwrap() + 10), "one word as before");
     }
 
     #[test]

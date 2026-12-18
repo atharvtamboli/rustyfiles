@@ -83,6 +83,23 @@ extension AppSettings {
     static var interfaceScale: CGFloat { CGFloat(interfacePercent) / 100 }
 
     /// Settings › Sidebar sections › Show drive space in numbers: "used / total" under each bar.
+    /// The sidebar's rows thinner: more places show without scrolling (Windows' compact_sidebar).
+    static var compactItems: Bool {
+        get { flag("compactItems", false) }
+        set { store(newValue, "compactItems") }
+    }
+
+    static var compactSidebar: Bool {
+        get { flag("compactSidebar", false) }
+        set { store(newValue, "compactSidebar") }
+    }
+
+    /// The sidebar's text alone, in percent of the normal size (Windows' sidebar_text_percent).
+    static var sidebarTextPercent: Int {
+        get { [87, 93, 100, 112, 125].contains(d.integer(forKey: "sidebarTextPercent")) ? d.integer(forKey: "sidebarTextPercent") : 100 }
+        set { store(newValue, "sidebarTextPercent") }
+    }
+
     static var sidebarDriveSpace: Bool {
         get { flag("sidebarDriveSpace", false) }
         set { store(newValue, "sidebarDriveSpace") }
@@ -94,6 +111,12 @@ extension AppSettings {
             Metrics.compact = newValue
             store(newValue, "compactWindow")
         }
+    }
+
+    /// Settings › Appearance › Bookmarks bar: a row of bookmarks under the address bar.
+    static var bookmarksBar: Bool {
+        get { flag("bookmarksBar", false) }
+        set { store(newValue, "bookmarksBar") }
     }
 
     /// Settings › Appearance › Alternating row colors: every other row of Details and Columns, and every
@@ -143,10 +166,39 @@ extension AppSettings {
         }
     }
 
+    // Match the original sidebar order, independent of the old settings toggle order.
+    static let defaultSidebarSectionOrder: [SidebarSection] = [.libraries, .pinned, .cloud, .drives, .tree, .tags]
+
+    static func normalizedSidebarSectionOrder(_ saved: [String]) -> [SidebarSection] {
+        var seen = Set<SidebarSection>()
+        return (saved.compactMap(SidebarSection.init(rawValue:)) + defaultSidebarSectionOrder)
+            .filter { seen.insert($0).inserted }
+    }
+
+    static var sidebarSectionOrder: [SidebarSection] {
+        get { normalizedSidebarSectionOrder(d.stringArray(forKey: "sidebarSectionOrder") ?? []) }
+        set { store(newValue == defaultSidebarSectionOrder ? nil : newValue.map(\.rawValue), "sidebarSectionOrder") }
+    }
+
     /// The folder tree is off unless asked for, as on Windows.
     static func showsSection(_ s: SidebarSection) -> Bool {
         if s == .tree { return d.bool(forKey: "sidebarTree") }
         return !(d.stringArray(forKey: "sidebarHidden") ?? []).contains(s.rawValue)
+    }
+
+    /// Section disclosure is sidebar state, saved across launches (issue 1050).
+    private static var foldedSidebarSections: Set<String> {
+        Set(d.stringArray(forKey: "sidebarFolded") ?? [])
+    }
+
+    static func isSidebarSectionFolded(_ section: SidebarSection) -> Bool {
+        foldedSidebarSections.contains(section.rawValue)
+    }
+
+    static func toggleSidebarSection(_ section: SidebarSection) {
+        var folded = foldedSidebarSections
+        if folded.remove(section.rawValue) == nil { folded.insert(section.rawValue) }
+        store(folded.isEmpty ? nil : folded.sorted(), "sidebarFolded")
     }
 
     /// The tree opens down to the folder shown.
@@ -196,7 +248,11 @@ extension AppSettings {
     /// The command bar's buttons (settings_view.rs "Toolbar buttons"); the optional ones are
     /// off unless asked for.
     enum ToolbarButton: String, CaseIterable {
-        case new, newFolder, cut, copy, paste, rename, share, delete, properties, terminal, hidden, refresh
+        case new, newFolder, cut, copy, paste, rename, share
+        /// Sending the selection in one click, as Finder's AirDrop button does: Ferry's devices
+        /// nearby, or the system's AirDrop window for Apple devices.
+        case ferry, airdrop
+        case delete, properties, terminal, hidden, refresh
         case undo, redo, selectAll, selectNone, invertSelection, extensions, dualPane, shelf
         case filter, sort, view, preview
 
@@ -226,11 +282,13 @@ extension AppSettings {
             case .sort: String(localized: "Sort")
             case .view: String(localized: "View")
             case .preview: String(localized: "Preview pane")
+            case .ferry: String(localized: "Send with Ferry")
+            case .airdrop: "AirDrop"
             }
         }
 
         var optional: Bool {
-            [.newFolder, .terminal, .hidden, .refresh, .undo, .redo, .selectAll, .selectNone, .invertSelection, .extensions, .dualPane, .shelf]
+            [.newFolder, .terminal, .hidden, .refresh, .undo, .redo, .selectAll, .selectNone, .invertSelection, .extensions, .dualPane, .shelf, .ferry, .airdrop]
                 .contains(self)
         }
     }
@@ -261,6 +319,9 @@ extension SettingsContent {
                 title: String(localized: "Animations"), detail: String(localized: "Selections glide and switches slide. Nothing waits for them."), icon: "sparkles",
                 control: .toggle(get: { AppSettings.animations }, set: { AppSettings.animations = $0 })),
             .card(
+                title: String(localized: "App icon"), detail: String(localized: "rustyfiles' icon in the Dock, while it runs. It stays after updates."), icon: "image",
+                control: .buttons([(String(localized: "Choose…"), { AppIcon.pick() })] + (AppIcon.isCustom ? [(String(localized: "Default"), { AppIcon.reset() })] : []))),
+            .card(
                 title: String(localized: "Show scroll bars"), detail: nil, icon: "move-vertical",
                 control: .toggle(get: { AppSettings.showScrollBars }, set: { AppSettings.showScrollBars = $0 })),
             .card(
@@ -268,6 +329,16 @@ extension SettingsContent {
                 detail: String(localized: "The tabs, the address bar and the command bar are thinner, and the content reaches the window's right and bottom edges. Icons and text keep their size."),
                 icon: "minimize-2",
                 control: .toggle(get: { AppSettings.compactWindow }, set: { AppSettings.compactWindow = $0 })),
+            .card(
+                title: String(localized: "Compact items"),
+                detail: String(localized: "Rows in the Details view get thinner; in Tiles the items come closer to each other and the names to their pictures. In every folder."),
+                icon: "rows-3",
+                control: .toggle(get: { AppSettings.compactItems }, set: { AppSettings.compactItems = $0 })),
+            .card(
+                title: String(localized: "Bookmarks bar"),
+                detail: String(localized: "A row of bookmarks under the address bar, as browsers have. Drop folders on it; its menu imports a browser's bookmarks."),
+                icon: "bookmark",
+                control: .toggle(get: { AppSettings.bookmarksBar }, set: { AppSettings.bookmarksBar = $0 })),
             .card(
                 title: String(localized: "Alternating row colors"),
                 detail: String(localized: "In Details, List and Columns, every other row is lightly shaded, so that rows next to each other are easier to tell apart."),
@@ -334,10 +405,28 @@ extension SettingsContent {
         rows += AppSettings.ToolbarButton.allCases.map { b in
             .card(title: b.title, detail: nil, icon: nil, control: .toggle(get: { AppSettings.showsButton(b) }, set: { AppSettings.setShowsButton(b, $0) }))
         }
-        rows.append(.section(String(localized: "Sidebar sections")))
-        rows += AppSettings.SidebarSection.allCases.filter { $0 != .tags || TagsSupport.ready }.map { s in
-            .card(title: s.title, detail: nil, icon: nil, control: .toggle(get: { AppSettings.showsSection(s) }, set: { AppSettings.setShowsSection(s, $0) }))
-        }
+        let commands = QuickCommands.all
+        rows.append(.table(
+            title: String(localized: "Your commands"),
+            detail: String(localized: "Buttons of your own after the others: each opens an app or runs a program, with {folder} and {selection} in its arguments."),
+            icon: "zap",
+            entries: commands.map { ($0.name, $0.program + ($0.arguments.isEmpty ? "" : " " + $0.arguments), nil) },
+            empty: String(localized: "No commands yet"),
+            rowActions: [
+                (String(localized: "Edit…"), { QuickCommands.edit($0) }),
+                (String(localized: "Remove"), { i in var l = QuickCommands.all; if l.indices.contains(i) { l.remove(at: i); QuickCommands.all = l } }),
+            ],
+            buttons: [(String(localized: "Add command…"), { QuickCommands.edit(nil) })]))
+        rows.append(.sidebarSectionOrder)
+        rows.append(.card(
+            title: String(localized: "Compact sidebar"), detail: String(localized: "The sidebar's rows get thinner; more places show without scrolling"), icon: nil,
+            control: .toggle(get: { AppSettings.compactSidebar }, set: { AppSettings.compactSidebar = $0 })))
+        rows.append(.card(
+            title: String(localized: "Sidebar text size"), detail: String(localized: "Only the size of the sidebar's text; the rest of the window stays the same"), icon: nil,
+            control: .choice(
+                options: [("87", String(localized: "Very small")), ("93", String(localized: "Small")), ("100", String(localized: "Normal")),
+                          ("112", String(localized: "Large")), ("125", String(localized: "Very large"))],
+                get: { String(AppSettings.sidebarTextPercent) }, set: { AppSettings.sidebarTextPercent = Int($0) ?? 100 })))
         if AppSettings.showsSection(.drives) {
             rows.append(.card(
                 title: String(localized: "Show drive space in numbers"), detail: String(localized: "Used and total space under each drive's bar"), icon: nil,

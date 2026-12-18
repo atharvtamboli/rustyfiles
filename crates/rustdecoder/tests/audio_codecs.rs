@@ -68,6 +68,7 @@ fn make(name: &str, rate: u32, channels: u32, acodec: &[&str]) -> PathBuf {
         return out;
     }
     let tmp = out.with_file_name(format!("part-{name}"));
+    let tmp = tmp.with_file_name(format!("{}{:?}-{}", std::process::id(), std::thread::current().id(), tmp.file_name().unwrap().to_string_lossy()));
     let mut c = Command::new("ffmpeg");
     c.args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30"]);
     match channels {
@@ -90,7 +91,11 @@ fn make(name: &str, rate: u32, channels: u32, acodec: &[&str]) -> PathBuf {
     };
     let ok = c.args(["-t", "3"]).args(video).args(acodec).arg(&tmp).status().expect("ffmpeg").success();
     assert!(ok, "ffmpeg could not make {name}");
-    std::fs::rename(&tmp, &out).unwrap();
+    // (another test making the same clip at the same time may have put it there first)
+    if std::fs::rename(&tmp, &out).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        assert!(out.exists(), "could not put {} in place", out.display());
+    }
     out
 }
 
@@ -220,29 +225,32 @@ fn mp3_mp4() {
     lossy("cd_mp3.mp4", 48000, 2, MP3, 1e-4, 5e-5, 1152, -528);
 }
 
+// AC-3 / E-AC-3: Microsoft's Dolby Digital Plus decoder (Windows 10 22H2) starts its sound 32 frames
+// later than the signal, which ffmpeg does not (measured against the source sine: ffmpeg 0, it 32).
+// Not corrected, like Vorbis' 128. Machines without that decoder skip these.
 #[test]
 fn ac3_mkv() {
-    lossy("cd_ac3.mkv", 48000, 2, AC3, 0.01, 1e-3, 1536, 0);
+    lossy("cd_ac3.mkv", 48000, 2, AC3, 0.01, 1e-3, 1536, 32);
 }
 
 #[test]
 fn ac3_mp4() {
-    lossy("cd_ac3.mp4", 48000, 2, AC3, 0.01, 1e-3, 1536, 0);
+    lossy("cd_ac3.mp4", 48000, 2, AC3, 0.01, 1e-3, 1536, 32);
 }
 
 #[test]
 fn ac3_51_mkv() {
-    lossy("cd_ac3_51.mkv", 48000, 6, AC3_51, 0.01, 1e-3, 1536, 0);
+    lossy("cd_ac3_51.mkv", 48000, 6, AC3_51, 0.01, 1e-3, 1536, 32);
 }
 
 #[test]
 fn eac3_mkv() {
-    lossy("cd_eac3.mkv", 48000, 2, EAC3, 0.01, 1e-3, 1536, 0);
+    lossy("cd_eac3.mkv", 48000, 2, EAC3, 0.01, 1e-3, 1536, 32);
 }
 
 #[test]
 fn eac3_mp4() {
-    lossy("cd_eac3.mp4", 48000, 2, EAC3, 0.01, 1e-3, 1536, 0);
+    lossy("cd_eac3.mp4", 48000, 2, EAC3, 0.01, 1e-3, 1536, 32);
 }
 
 #[test]

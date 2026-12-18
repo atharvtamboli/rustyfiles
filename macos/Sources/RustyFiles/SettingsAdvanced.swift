@@ -13,6 +13,64 @@ extension AppSettings {
         NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": key])
     }
 
+    static let defaultPackageExtensions = ["app", "appex", "bundle", "framework", "plugin", "prefpane", "kext", "xcodeproj", "xcworkspace", "playground", "photoslibrary", "rtfd"]
+
+    static var packageExtensions: [String] {
+        d.stringArray(forKey: "packageExtensions") ?? defaultPackageExtensions
+    }
+
+    private(set) static var packageExtensionSet = Set(packageExtensions)
+
+    private static func savePackageExtensions(_ entries: [String]?) {
+        // Refresh before posting the settings notification so redraws see the new list.
+        packageExtensionSet = Set(entries ?? defaultPackageExtensions)
+        store(entries, "packageExtensions")
+    }
+
+    static func normalizedPackageExtension(_ input: String) -> String? {
+        var value = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if value.hasPrefix(".") { value.removeFirst() }
+        return value.range(of: #"\A[a-z0-9][a-z0-9_+-]*\z"#, options: .regularExpression) == nil ? nil : value
+    }
+
+    static func editPackageExtension(_ old: String? = nil) {
+        let alert = NSAlert()
+        alert.messageText = old == nil ? String(localized: "Add Package Extension") : String(localized: "Edit Package Extension")
+        let hint = String(localized: "Enter one extension, such as .app or .xcodeproj.")
+        alert.informativeText = hint
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.stringValue = old.map { "." + $0 } ?? ""
+        field.placeholderString = ".xcodeproj"
+        field.setAccessibilityLabel(String(localized: "Package Folder Extensions"))
+        alert.accessoryView = field
+        alert.addButton(withTitle: old == nil ? String(localized: "Add") : String(localized: "Save"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        while true {
+            alert.window.initialFirstResponder = field
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard let value = normalizedPackageExtension(field.stringValue) else {
+                alert.informativeText = hint
+                continue
+            }
+            var entries = packageExtensions
+            if value == old { return }
+            guard !entries.contains(value) else {
+                alert.informativeText = String(localized: "This extension is already in the list. Enter a different one.")
+                continue
+            }
+            if let old, let index = entries.firstIndex(of: old) { entries[index] = value }
+            else { entries.append(value) }
+            savePackageExtensions(entries)
+            return
+        }
+    }
+
+    static func removePackageExtension(_ value: String) {
+        savePackageExtensions(packageExtensions.filter { $0 != value })
+    }
+
+    static func resetPackageExtensions() { savePackageExtensions(nil) }
+
     /// The code editor "Open in editor" uses: "" finds one (VS Code, Cursor, Zed, Sublime Text,
     /// Nova, BBEdit, Xcode), else an app's path.
     static var editorApp: String {
@@ -46,6 +104,37 @@ extension AppSettings {
         get { d.string(forKey: "progressPlace") ?? "status" }
         set { store(newValue, "progressPlace") }
     }
+
+    /// Finished operations leave the Status Center this many hours after they ended; 0: never
+    /// (Windows' status_clear_hours, discussion 700).
+    static var statusClearHours: Int {
+        get { d.object(forKey: "statusClearHours") as? Int ?? 0 }
+        set { store(newValue, "statusClearHours") }
+    }
+
+    /// What a drop without ⌥ or ⌘ does: "auto" (move on the same disk, copy to another, as
+    /// Finder), "move", "copy", or "ask" (a menu, as a right-button drop gives). Windows' plain_drag.
+    static var plainDrag: String {
+        get { d.string(forKey: "plainDrag") ?? "auto" }
+        set { store(newValue, "plainDrag") }
+    }
+
+    /// Dragging with the right button (or a two-finger press) and letting go shows Move here /
+    /// Copy here / Make alias here, as on Windows.
+    static var rightDrag: Bool {
+        get { d.object(forKey: "rightDrag") as? Bool ?? true }
+        set { store(newValue, "rightDrag") }
+    }
+
+    /// The git program the Git bar runs (Windows' git_path): /usr/bin/git unless another is chosen.
+    nonisolated static var gitProgram: String {
+        get {
+            let v = UserDefaults.standard.string(forKey: "gitProgram") ?? ""
+            return !v.isEmpty && FileManager.default.isExecutableFile(atPath: v) ? v : "/usr/bin/git"
+        }
+    }
+
+    static func setGitProgram(_ path: String) { store(path, "gitProgram") }
 
     /// Check copies: "off", "fast" (size and date), "full" (content).
     static var verifyCopies: String {
@@ -219,7 +308,8 @@ extension FileOps {
 
 extension SettingsContent {
     static func devRows() -> [SettingsRow] {
-        [
+        let extensions = AppSettings.packageExtensions
+        return [
             .card(
                 title: String(localized: "Code editor"),
                 detail: AppSettings.editorApp.isEmpty
@@ -249,10 +339,31 @@ extension SettingsContent {
                     }),
                 ])),
             .card(
+                title: String(localized: "Git program"), detail: AppSettings.gitProgram, icon: "git-branch",
+                control: .buttons([
+                    (String(localized: "Choose…"), {
+                        let panel = NSOpenPanel()
+                        panel.directoryURL = URL(fileURLWithPath: "/opt/homebrew/bin")
+                        panel.message = String(localized: "Choose the git program to use (for example one from Homebrew).")
+                        if panel.runModal() == .OK, let u = panel.url { AppSettings.setGitProgram(u.path) }
+                    }),
+                    (String(localized: "Default"), { AppSettings.setGitProgram("") }),
+                ])),
+            .card(
                 title: String(localized: "“Open in editor” in the menus"), detail: nil, icon: "square-code",
                 control: .choice(
                     options: [("git", String(localized: "In Git repositories")), ("always", String(localized: "Always")), ("never", String(localized: "Never"))],
                     get: { AppSettings.editorMenu }, set: { AppSettings.editorMenu = $0 })),
+            .table(
+                title: String(localized: "Package Folder Extensions"),
+                detail: String(localized: "Add extensions to the package types macOS already recognizes. To browse inside a package, choose Show Package Contents."),
+                icon: "folder-open",
+                entries: extensions.map { ("." + $0, nil, nil) },
+                empty: String(localized: "No extra extensions. macOS package types are still recognized."),
+                rowActions: [(String(localized: "Edit…"), { AppSettings.editPackageExtension(extensions[$0]) }),
+                             (String(localized: "Remove"), { AppSettings.removePackageExtension(extensions[$0]) })],
+                buttons: [(String(localized: "Add…"), { AppSettings.editPackageExtension() }),
+                          (String(localized: "Restore defaults"), { AppSettings.resetPackageExtensions() })]),
         ]
     }
 
@@ -304,6 +415,22 @@ extension SettingsContent {
                     options: [("status", String(localized: "In the status bar")), ("card", String(localized: "On a floating card")), ("center", String(localized: "Only in the Status Center"))],
                     get: { AppSettings.progressPlace }, set: { AppSettings.progressPlace = $0 })),
             .card(
+                title: String(localized: "Dragging and dropping"),
+                detail: String(localized: "What a drop does without ⌥ (copy) or ⌘ (move)."), icon: "move",
+                control: .choice(
+                    options: [("auto", String(localized: "Move on the same disk, copy to another")), ("move", String(localized: "Always move")), ("copy", String(localized: "Always copy")), ("ask", String(localized: "Ask with a menu"))],
+                    get: { AppSettings.plainDrag }, set: { AppSettings.plainDrag = $0 })),
+            .card(
+                title: String(localized: "Drag with the right button"),
+                detail: String(localized: "Letting go asks: move here, copy here or make an alias here."), icon: "mouse-pointer-click",
+                control: .toggle(get: { AppSettings.rightDrag }, set: { AppSettings.rightDrag = $0 })),
+            .card(
+                title: String(localized: "Clear finished operations"),
+                detail: String(localized: "Finished operations leave the Status Center by themselves after this long."), icon: "eraser",
+                control: .choice(
+                    options: [("0", String(localized: "Never")), ("1", String(localized: "After 1 hour")), ("24", String(localized: "After 1 day")), ("168", String(localized: "After 1 week"))],
+                    get: { String(AppSettings.statusClearHours) }, set: { AppSettings.statusClearHours = Int($0) ?? 0 })),
+            .card(
                 title: String(localized: "Notify when long operations finish"),
                 detail: String(localized: "Copies, moves and archives that took more than 10 seconds while rustyfiles was in the background."), icon: "bell",
                 control: .toggle(get: { AppSettings.notifyLongOperations }, set: { AppSettings.notifyLongOperations = $0 })),
@@ -325,6 +452,11 @@ extension SettingsContent {
             .card(
                 title: String(localized: "Performance in the status bar"), detail: String(localized: "How long the folder took to list."), icon: "activity",
                 control: .toggle(get: { AppSettings.performanceInfo }, set: { AppSettings.performanceInfo = $0 })),
+            .card(
+                title: String(localized: "Let scripts read the open folders"),
+                detail: String(localized: "\"RustyFiles --state\" prints the open windows, their tabs' folders and the selection as JSON. Only programs of this Mac user can read it, and nothing can be changed through it."),
+                icon: "square-terminal",
+                control: .toggle(get: { AppSettings.scriptState }, set: { AppSettings.scriptState = $0 })),
             .section(String(localized: "Settings and files")),
             .card(
                 title: String(localized: "Settings file"), detail: nil, icon: "file-cog",

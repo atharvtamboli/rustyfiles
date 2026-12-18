@@ -34,6 +34,7 @@ fn make(s: &Spec) -> PathBuf {
         return out;
     }
     let tmp = out.with_extension("part.mov");
+    let tmp = tmp.with_file_name(format!("{}{:?}-{}", std::process::id(), std::thread::current().id(), tmp.file_name().unwrap().to_string_lossy()));
     let status = Command::new("ffmpeg")
         .args(["-y", "-v", "error", "-f", "lavfi", "-i"])
         .arg(format!("testsrc2=size={}x{}:rate={}", s.size.0, s.size.1, s.rate))
@@ -44,7 +45,11 @@ fn make(s: &Spec) -> PathBuf {
         .status()
         .expect("ffmpeg");
     assert!(status.success(), "ffmpeg could not make {}", s.name);
-    std::fs::rename(&tmp, &out).unwrap();
+    // (another test making the same clip at the same time may have put it there first)
+    if std::fs::rename(&tmp, &out).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        assert!(out.exists(), "could not put {} in place", out.display());
+    }
     out
 }
 
@@ -421,6 +426,7 @@ mod gpu {
                 Err(e) => panic!("open: {e}"),
             };
             dec.next_frame().unwrap().unwrap();
+            let _alone = SPEED.lock().unwrap_or_else(|e| e.into_inner());
             let t = Instant::now();
             let mut n = 0;
             for _ in 0..3 {
@@ -443,8 +449,13 @@ const HQX_NOISY: &[&str] = &["-vf", "noise=alls=20:allf=t", "-c:v", "dnxhd", "-p
 /// Decoding speed of noisy (so, heavy) clips: frames per second with one thread and with several
 /// (printed). The parallel run should keep real time (24 fps at 1080p, 25 fps at 4K); the assertion
 /// allows half of that because tests run side by side.
+/// Held by every speed test: each one keeps all cores busy, and side by side they measured each other (the
+/// whole-pipeline 2160p test read 11.9 fps beside the others on a Ryzen 5 5600G, 22.5 alone).
+static SPEED: Mutex<()> = Mutex::new(());
+
 fn speed(label: &str, spec: &Spec, must_reach: f64) {
     let path = make(spec);
+    let _alone = SPEED.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = File::open(&path).unwrap();
     let movie = rustdecoder::container::read(&mut f).unwrap();
     let track = movie.video().unwrap();

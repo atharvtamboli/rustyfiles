@@ -31,18 +31,35 @@ pub(crate) fn settle(cx: &mut App, switcher_preview: bool) {
     let main = crate::workspace::any_main_window(cx);
     let desktop = crate::shell::desktop::window_open(cx);
     let background = cx.global::<crate::settings::Settings>().run_in_background;
-    let what = next(main, desktop, background, crate::background::quitting(), switcher_preview);
+    let what = next(main, desktop, background, crate::background::quitting(), switcher_preview || crate::background::one_shot());
     if what == Next::Nothing {
         return;
     }
+    // (issue 3699: a window that was slow to go leaves a line that says how slow, with the steps' own lines before it)
+    if let Some(took) = crate::workspace::close_took().filter(|t| t.as_millis() >= 300) {
+        log::warn!("close: the last window was gone {} ms after it was asked to close", took.as_millis());
+    }
+    crate::hover_tip::shutdown(cx);
     // menus / flyouts left behind go too
     for w in cx.windows() {
         let _ = w.update(cx, |_, window, _| window.remove_window());
     }
     match what {
         Next::StayInBackground => {
+            crate::activate_main_services(cx);
             let s = cx.global::<crate::settings::Settings>().clone();
             std::thread::spawn(move || s.save());
+            // The pages the last window's folder, pictures and image cache filled stay in the working set until Windows is short of
+            // memory, so the tray process idled at that window's peak instead of the small figure it promises (the same cause as
+            // DirectLook's issue 440). With no window opened again for a while they go back; the 20 s is DirectLook's.
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(20)).await;
+                let still_idle = cx.update(|cx| !crate::workspace::any_main_window(cx) && !crate::shell::desktop::window_open(cx));
+                if still_idle {
+                    cx.background_executor().spawn(async { rf_win::memory::trim_working_set() }).await;
+                }
+            })
+            .detach();
         }
         _ => crate::quit_when_idle(cx),
     }

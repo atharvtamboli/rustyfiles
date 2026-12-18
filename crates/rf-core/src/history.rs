@@ -24,16 +24,23 @@ pub enum Location {
 }
 
 impl Location {
-    /// Shell namespaces we show ourselves, as Explorer hands them over (desktop icons, Run box,
-    /// links): This PC / Home / Quick access → `Home`, Recycle Bin → `RecycleBin`.
+    pub fn this_pc() -> Self {
+        Self::Shell { parsing: THIS_PC_PARSING.into(), name: String::new() }
+    }
+
+    /// Is this the shell's This PC folder itself (not a phone or another folder under it)?
+    pub fn is_this_pc(&self) -> bool {
+        matches!(self, Self::Shell { parsing, .. } if parsing.trim_end_matches('\\').eq_ignore_ascii_case(THIS_PC_PARSING))
+    }
+
     pub fn from_shell_name(s: &str) -> Option<Location> {
         if let Some(search) = Location::from_search_ms(s) {
             return Some(search);
         }
         let s = s.trim().trim_matches('"').trim_end_matches('\\').to_ascii_lowercase();
         match s.as_str() {
-            "::{20d04fe0-3aea-1069-a2d8-08002b30309d}" | "shell:mycomputerfolder" | "::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}"
-            | "::{679f85cb-0220-4080-b29b-5540cc05aab6}" | "shell:::{20d04fe0-3aea-1069-a2d8-08002b30309d}" => Some(Location::Home),
+            THIS_PC_PARSING | "shell:mycomputerfolder" | "shell:::{20d04fe0-3aea-1069-a2d8-08002b30309d}" => Some(Self::this_pc()),
+            HOME_SHELL_PARSING | "::{679f85cb-0220-4080-b29b-5540cc05aab6}" => Some(Self::Home),
             "::{645ff040-5081-101b-9f08-00aa002f954e}" | "shell:recyclebinfolder" | "shell:::{645ff040-5081-101b-9f08-00aa002f954e}" => {
                 Some(Location::RecycleBin)
             }
@@ -87,15 +94,16 @@ impl Location {
         }
     }
 
-    /// Parent for the "Up" button. Drive roots go to Home.
+    /// Parent for the "Up" button.
     pub fn parent(&self) -> Option<Location> {
         match self {
             // `\\server\share` → `\\server` (lists the server's shares)
             Location::Path(p) if unc_share_root(p).is_some() => unc_share_root(p).map(Location::Path),
-            // ftp://host is the top of an FTP site
-            Location::Path(p) if is_ftp_root(p) => Some(Location::Home),
+            // the host of an FTP site is its top, however the site is opened (ftp, ftps, sftp)
+            Location::Path(p) if is_site_root(p) => Some(Location::Home),
             Location::Path(p) => match p.parent() {
                 Some(par) if !par.as_os_str().is_empty() => Some(Location::Path(par.to_path_buf())),
+                _ if p.has_root() && matches!(p.components().next(), Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))) => Some(Self::this_pc()),
                 _ => Some(Location::Home),
             },
             Location::Search { root, .. } => Some(Location::Path(root.clone())),
@@ -114,11 +122,12 @@ impl Location {
             Location::RecycleBin => "Geri Dönüşüm Kutusu".into(),
             Location::Settings => "Ayarlar".into(),
             Location::Tag(_) => "Etiket".into(),
-            Location::Search { query, .. } => format!("Arama: {query}"),
+            Location::Search { query, .. } => crate::tr::tr("Arama: {query}").replace("{query}", query),
             Location::Library { name, .. } => name.clone(),
+            Location::Shell { parsing, name } if name.is_empty() && parsing.eq_ignore_ascii_case(THIS_PC_PARSING) => "Bu bilgisayar".into(),
             Location::Shell { parsing, name } if name.is_empty() => shell_last_segment(parsing).to_string(),
             Location::Shell { name, .. } => name.clone(),
-            Location::DiskUsage(p) => format!("Disk kullanımı — {}", display_name(p)),
+            Location::DiskUsage(p) => crate::tr::tr("Disk kullanımı — {name}").replace("{name}", &display_name(p)),
             Location::Downloads => "HyperDownload".into(),
             Location::Path(p) => display_name(p),
         }
@@ -131,6 +140,7 @@ pub fn shell_last_segment(parsing: &str) -> &str {
     t.rsplit('\\').next().unwrap_or(t)
 }
 
+pub const HOME_SHELL_PARSING: &str = "::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}";
 const THIS_PC_PARSING: &str = "::{20d04fe0-3aea-1069-a2d8-08002b30309d}";
 
 /// The folder above a shell parsing name, by its text: `…\Internal storage\DCIM` →
@@ -150,19 +160,26 @@ pub fn shell_parent(parsing: &str) -> Location {
             }
         }
     };
-    if up.is_empty() || up.eq_ignore_ascii_case(THIS_PC_PARSING) {
+    if up.is_empty() {
         return Location::Home;
+    }
+    if up.eq_ignore_ascii_case(THIS_PC_PARSING) {
+        return Location::this_pc();
     }
     Location::Shell { parsing: up.to_string(), name: String::new() }
 }
 
-fn is_ftp_root(p: &Path) -> bool {
+/// Whether `p` is the host at the top of a file-transfer site: `ftp://host`, `ftps://host/`,
+/// `sftp://user@host:22`. All three schemes open a site, and none of them has anything above the
+/// host: `ftp:` is not a folder.
+fn is_site_root(p: &Path) -> bool {
     let Some(s) = p.to_str() else { return false };
     let s = s.replace('\\', "/");
-    // byte-safe: never slice inside a multi-byte character (C:\Öğrenci)
-    s.as_bytes().get(..6).is_some_and(|b| b.eq_ignore_ascii_case(b"ftp://"))
-        && s.len() > 6
-        && !s[6..].trim_end_matches('/').contains('/')
+    let Some((scheme, rest)) = s.split_once("://") else { return false };
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "ftp" | "ftps" | "sftp") {
+        return false;
+    }
+    !rest.is_empty() && !rest.trim_end_matches('/').contains('/')
 }
 
 /// For exactly `\\server\share` (optionally with a trailing separator) returns `\\server`.
@@ -178,6 +195,20 @@ fn unc_share_root(p: &Path) -> Option<PathBuf> {
         return None;
     }
     (!server.is_empty() && !share.is_empty() && !share.contains('\\')).then(|| PathBuf::from(format!(r"\\{server}")))
+}
+
+/// A pinned folder's label: [`display_name`], except that a share root (`\\server\docker`) is called by its share's name, the
+/// way Explorer's Quick access does. `Path::file_name` has nothing for a share root, so the label used to be the whole path (discussion 1581).
+pub fn pin_name(p: &Path) -> String {
+    let share = p.to_str().and_then(|s| {
+        let rest = s.trim_end_matches('\\').strip_prefix(r"\\")?;
+        if rest.starts_with(['?', '.']) {
+            return None;
+        }
+        let (server, share) = rest.split_once('\\')?;
+        (!server.is_empty() && !share.is_empty() && !share.contains('\\')).then(|| share.to_string())
+    });
+    share.unwrap_or_else(|| display_name(p))
 }
 
 /// "C:\" → "C:", "C:\Users\x" → "x"; on Unix "/" stays "/".
@@ -231,6 +262,16 @@ pub fn came_from(from: &Location, to: &Location) -> Option<String> {
     Some(child.file_name()?.to_string_lossy().into_owned())
 }
 
+/// The name of the folder of `from`'s path that is right inside `to`, when `to` is a folder above `from` (any number of levels): the
+/// one to select after going up to `to` in one step, as a click on a folder of the address bar does (issue 1003). `None` when `to`
+/// is not above `from`.
+pub fn child_toward(from: &Location, to: &Location) -> Option<String> {
+    let (from, to) = (from.path()?, to.path()?);
+    let spelled = |p: &std::path::Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    let target = spelled(to);
+    from.ancestors().find(|a| a.parent().is_some_and(|p| spelled(p) == target)).and_then(|a| Some(a.file_name()?.to_string_lossy().into_owned()))
+}
+
 /// Browser-style back/forward history.
 #[derive(Debug, Clone)]
 pub struct History {
@@ -257,6 +298,15 @@ impl History {
             self.back.remove(0);
         }
         self.forward.clear();
+    }
+    /// Puts `to` in the place of the current entry (nothing is cut off): a place the program never stays on, as This PC with
+    /// "This PC opens Home", is not left in the history for Back or Forward to land on. When the entry before is `to` already the
+    /// two are one (else Back would "go" nowhere).
+    pub fn replace_current(&mut self, to: Location) {
+        self.current = to.cleaned();
+        if self.back.last() == Some(&self.current) {
+            self.back.pop();
+        }
     }
     pub fn can_back(&self) -> bool {
         !self.back.is_empty()
@@ -306,11 +356,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn this_pc_is_only_the_folder_itself() {
+        assert!(Location::this_pc().is_this_pc());
+        assert!(Location::Shell { parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\".into(), name: "Bu bilgisayar".into() }.is_this_pc());
+        assert!(!Location::Shell { parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\?\usb#phone".into(), name: String::new() }.is_this_pc());
+        assert!(!Location::Home.is_this_pc());
+        assert!(!Location::Path(PathBuf::from(r"C:\")).is_this_pc());
+    }
+
+    #[test]
+    fn a_replaced_entry_leaves_no_trace_for_back() {
+        let c = Location::Path(PathBuf::from(r"C:\"));
+        let mut h = History::new(Location::Home);
+        h.navigate(c.clone());
+        h.navigate(Location::this_pc());
+        h.replace_current(Location::Home);
+        assert_eq!(h.current(), &Location::Home);
+        assert!(h.back().is_some());
+        assert_eq!(h.current(), &c, "Back from Home goes to the drive, not into This PC again");
+        // Home, This PC: the replaced entry is the Home before it
+        let mut h = History::new(Location::Home);
+        h.navigate(Location::this_pc());
+        h.replace_current(Location::Home);
+        assert!(!h.can_back(), "no Home -> Home step");
+    }
+
+    #[test]
     fn desktop_icons_open_here() {
-        assert_eq!(Location::from_shell_name("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), Some(Location::Home));
+        assert_eq!(Location::from_shell_name("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), Some(Location::this_pc()));
         assert_eq!(Location::from_shell_name("\"::{645FF040-5081-101B-9F08-00AA002F954E}\""), Some(Location::RecycleBin));
         assert_eq!(Location::from_shell_name("shell:RecycleBinFolder"), Some(Location::RecycleBin));
-        assert_eq!(Location::from_shell_name("shell:MyComputerFolder"), Some(Location::Home));
+        assert_eq!(Location::from_shell_name("shell:MyComputerFolder"), Some(Location::this_pc()));
+        assert_eq!(Location::from_shell_name("::{679F85CB-0220-4080-B29B-5540CC05AAB6}"), Some(Location::Home));
         // Control Panel etc. stay with Explorer
         assert_eq!(Location::from_shell_name("::{26EE0668-A00A-44D7-9371-BEB064C98683}"), None);
         assert_eq!(Location::from_shell_name(r"C:\Windows"), None);
@@ -322,9 +399,8 @@ mod tests {
         let pc = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
         // a root of the namespace → Home
         assert_eq!(sh("::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}").parent(), Some(Location::Home));
-        // a device under This PC → Home (our This PC)
         let dev = format!(r"{pc}\\?\usb#vid_04e8&pid_6860#abc#{{6ac27878-a6fa-4155-ba85-f98f491d4f33}}");
-        assert_eq!(sh(&dev).parent(), Some(Location::Home));
+        assert_eq!(sh(&dev).parent(), Some(Location::this_pc()));
         // storage and folders on it go up one level at a time
         let storage = format!(r"{dev}\SID-{{10001,,128}}");
         let dcim = format!(r"{storage}\{{0001}}");
@@ -352,6 +428,17 @@ mod tests {
         assert_eq!(up(r"C:\aaç"), Some(Location::Path(PathBuf::from(r"C:\"))));
         assert_eq!(up(r"\\wsl.localhost\Ubuntu"), Some(Location::Home));
         assert_eq!(up("ftp://host"), Some(Location::Home));
+    }
+
+    #[test]
+    fn url_site_roots_go_home() {
+        let up = |s: &str| Location::Path(PathBuf::from(s)).parent();
+        // FTP sites are opened by more than one scheme: FTP, its TLS form, and SFTP.
+        for root in ["ftp://host", "ftps://host/", "sftp://user@host:22", "SFTP://HOST"] {
+            assert_eq!(up(root), Some(Location::Home), "{root} is the top of a site");
+        }
+        assert_eq!(up("ftps://host/dir"), Some(Location::Path(PathBuf::from("ftps://host"))));
+        assert_eq!(up("sftp://host/a/b"), Some(Location::Path(PathBuf::from("sftp://host/a"))));
     }
 
     #[test]
@@ -390,13 +477,24 @@ mod tests {
     #[test]
 
     #[cfg_attr(not(windows), ignore = "Windows paths and APIs; a Unix test comes when the Mac port uses this")]
-    fn parent_of_root_is_home() {
-        assert_eq!(Location::Path("C:\\".into()).parent(), Some(Location::Home));
+    fn parent_of_drive_root_is_this_pc() {
+        assert_eq!(Location::Path("C:\\".into()).parent(), Some(Location::this_pc()));
         assert_eq!(
             Location::Path("C:\\Users".into()).parent(),
             Some(Location::Path("C:\\".into()))
         );
         assert_eq!(display_name(Path::new("C:\\")), "C:");
+    }
+
+    #[test]
+    fn a_pinned_share_root_is_called_by_its_share() {
+        // (discussion 1581: the pin read "\\DXP6800PRO-314B\docker")
+        assert_eq!(pin_name(Path::new(r"\\DXP6800PRO-314B\docker")), "docker");
+        assert_eq!(pin_name(Path::new(r"\\nas\media\")), "media");
+        // deeper folders, drives and device paths keep display_name's answer
+        assert_eq!(pin_name(Path::new(r"\\nas\media\Films")), display_name(Path::new(r"\\nas\media\Films")));
+        assert_eq!(pin_name(Path::new(r"\\?\C:\x")), display_name(Path::new(r"\\?\C:\x")));
+        assert_eq!(pin_name(Path::new(r"\\nas")), display_name(Path::new(r"\\nas")));
     }
 }
 
@@ -412,6 +510,14 @@ pub fn clean_path(p: &Path) -> PathBuf {
     let verbatim = s.starts_with("\\\\?\\") || s.starts_with("\\\\.\\");
     if s.contains("://") || lower.starts_with("shell:") || s.starts_with("::") || verbatim {
         return p.to_path_buf();
+    }
+    // On Linux and macOS `/` is the separator and `\` may be part of a name: turning `/home/me`
+    // into `\home\me` made it a relative path, and every folder opened as "not found" (#2)
+    #[cfg(unix)]
+    if s.starts_with('/') {
+        return clean_unix_path(s);
+    } else if !s.starts_with("\\\\") && !(s.len() >= 2 && s.as_bytes()[1] == b':') {
+        return p.to_path_buf(); // relative: nothing to anchor `..` to
     }
     let s = s.replace('/', "\\");
     // the prefix: `C:` or a UNC `\\server\share`
@@ -455,6 +561,31 @@ pub fn clean_path(p: &Path) -> PathBuf {
     PathBuf::from(out)
 }
 
+/// [`clean_path`] for an absolute Unix path: doubled `/` collapse, `.` and `..` resolve
+/// lexically (`..` stops at `/`), and there's no trailing `/` except on the root.
+#[cfg(unix)]
+fn clean_unix_path(s: &str) -> PathBuf {
+    let mut parts: Vec<&str> = Vec::new();
+    for c in s.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(c),
+        }
+    }
+    if parts.is_empty() {
+        return PathBuf::from("/");
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in parts {
+        out.push('/');
+        out.push_str(c);
+    }
+    PathBuf::from(out)
+}
+
 #[cfg(test)]
 mod clean_tests {
     use super::*;
@@ -467,7 +598,6 @@ mod clean_tests {
         assert_eq!(c("d:"), "D:|");
         assert_eq!(c("D:/"), "D:|");
         assert_eq!(c("C:|..|..".replace('|', "\\").as_str()), "C:|");
-        assert_eq!(c("//server/share/a/b/"), "||server|share|a|b");
         assert_eq!(c("||server|share".replace('|', "\\").as_str()), "||server|share");
         assert_eq!(c("||server".replace('|', "\\").as_str()), "||server");
         // a share named like a part of the server: a WSL distro called "wsl", a share "a" on "nas"
@@ -480,7 +610,35 @@ mod clean_tests {
         assert_eq!(c("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
         assert_eq!(c("||?|C:|a/b".replace('|', "\\").as_str()), "||?|C:|a/b");
         assert_eq!(c("C:/Fotoğraflar/Tatil"), "C:|Fotoğraflar|Tatil");
+    }
+
+    // `//server/share` and a relative `a/b` are Windows forms on Windows only: elsewhere `/` is
+    // the separator (#2)
+    #[test]
+    #[cfg(windows)]
+    fn clean_paths_windows_slashes() {
+        let c = |s: &str| clean_path(Path::new(s)).to_string_lossy().replace('\\', "|");
+        assert_eq!(c("//server/share/a/b/"), "||server|share|a|b");
         assert_eq!(c("klasör/alt"), "klasör|alt");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn clean_paths_unix() {
+        let c = |s: &str| clean_path(Path::new(s)).to_string_lossy().into_owned();
+        assert_eq!(c("/home/me/projects"), "/home/me/projects");
+        assert_eq!(c("/home//me/./a/../b/"), "/home/me/b");
+        assert_eq!(c("/"), "/");
+        assert_eq!(c("//"), "/");
+        assert_eq!(c("/.."), "/");
+        assert_eq!(c("/home/../../etc"), "/etc");
+        assert_eq!(c("//server/share/a"), "/server/share/a");
+        // a backslash is an ordinary character in a Unix name
+        assert_eq!(c("/tmp/a\\b"), "/tmp/a\\b");
+        assert_eq!(c("/home/me/Fotoğraflar/Tatil"), "/home/me/Fotoğraflar/Tatil");
+        // relative paths stay as they are
+        assert_eq!(c("klasör/alt"), "klasör/alt");
+        assert_eq!(c("a/../b"), "a/../b");
     }
 }
 
@@ -541,7 +699,7 @@ mod search_ms_tests {
 
 #[cfg(test)]
 mod came_from_tests {
-    use super::came_from;
+    use super::{came_from, child_toward};
     use crate::Location;
     use std::path::PathBuf;
 
@@ -563,6 +721,21 @@ mod came_from_tests {
         assert_eq!(came_from(&at(r"C:\A\B"), &Location::Home), None);
         assert_eq!(came_from(&Location::Home, &at(r"C:\A")), None);
         assert_eq!(came_from(&at(r"C:\"), &at(r"C:\")), None, "a drive's root has no name");
+    }
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "Windows paths and APIs; a Unix test comes when the Mac port uses this")]
+    fn a_folder_above_names_the_one_inside_it_on_the_way() {
+        assert_eq!(child_toward(&at(r"C:\A\B"), &at(r"C:\A")), Some("B".to_string()), "one level up");
+        assert_eq!(child_toward(&at(r"C:\A\B\C\D"), &at(r"C:\A")), Some("B".to_string()), "several levels up");
+        assert_eq!(child_toward(&at(r"C:\A\B\C"), &at(r"C:\")), Some("A".to_string()), "up to the drive's root");
+        assert_eq!(child_toward(&at(r"C:\A\B\"), &at(r"c:\a")), Some("B".to_string()), "however the two are spelled");
+        // not above: an ordinary visit
+        assert_eq!(child_toward(&at(r"C:\A\B"), &at(r"C:\A\B")), None, "the folder itself");
+        assert_eq!(child_toward(&at(r"C:\A"), &at(r"C:\A\B")), None, "down");
+        assert_eq!(child_toward(&at(r"C:\AB\C"), &at(r"C:\A")), None, "a name that only starts the same");
+        assert_eq!(child_toward(&at(r"D:\A\B"), &at(r"C:\A")), None, "another drive");
+        assert_eq!(child_toward(&at(r"C:\A\B"), &Location::Home), None);
     }
 }
 

@@ -32,9 +32,26 @@ final class CommandBarView: FlippedView {
     let extensions = IconButton(icon: "file-type", size: NSSize(width: 36, height: 32), tooltip: String(localized: "File extensions"))
     let dualPane = IconButton(icon: "columns-2", size: NSSize(width: 36, height: 32), tooltip: String(localized: "Dual pane"))
     let shelf = IconButton(icon: "inbox", size: NSSize(width: 36, height: 32), tooltip: String(localized: "Shelf"))
+    let ferry = IconButton(icon: "send", size: NSSize(width: 36, height: 32), tooltip: String(localized: "Send with Ferry"))
+    let airdrop = IconButton(icon: "airdrop", size: NSSize(width: 36, height: 32), tooltip: "AirDrop")
     /// Folds every group or opens them all; only while the folder is shown in groups.
     let groups = IconButton(icon: "chevrons-down-up", size: NSSize(width: 36, height: 32), tooltip: String(localized: "Collapse all groups"))
     var showsGroups = false { didSet { if showsGroups != oldValue { needsLayout = true } } }
+    /// Your own buttons (Settings › Your commands), after the others on the left.
+    private(set) var custom: [IconButton] = []
+    var onCustom: ((Int) -> Void)?
+
+    func reloadCustom() {
+        custom.forEach { $0.removeFromSuperview() }
+        custom = QuickCommands.all.enumerated().map { i, c in
+            let b = IconButton(icon: "zap", size: NSSize(width: 0, height: 32), tooltip: c.program)
+            b.label = c.name
+            b.action = { [weak self] _ in self?.onCustom?(i) }
+            addSubview(b)
+            return b
+        }
+        needsLayout = true
+    }
     private let sepLeft = Divider()
     private let sepRight = Divider()
 
@@ -44,7 +61,7 @@ final class CommandBarView: FlippedView {
         new.chevron = true
         sort.chevron = true
         view.chevron = true
-        [new, sepLeft, newFolder, cut, copy, paste, rename, share, delete, properties, terminal, hiddenItems, refresh,
+        [new, sepLeft, newFolder, cut, copy, paste, rename, share, ferry, airdrop, delete, properties, terminal, hiddenItems, refresh,
          undo, redo, selectAll, selectNone, invertSelection, extensions, dualPane, shelf, groups, filter, sort, view, sepRight, preview]
             .forEach(addSubview)
     }
@@ -108,7 +125,7 @@ final class CommandBarView: FlippedView {
             x += 1 + 4 + 2
         }
         let left: [(T, IconButton)] = [
-            (.newFolder, newFolder), (.cut, cut), (.copy, copy), (.paste, paste), (.rename, rename), (.share, share), (.delete, delete),
+            (.newFolder, newFolder), (.cut, cut), (.copy, copy), (.paste, paste), (.rename, rename), (.share, share), (.ferry, ferry), (.airdrop, airdrop), (.delete, delete),
             (.properties, properties), (.terminal, terminal), (.hidden, hiddenItems), (.refresh, refresh),
             (.undo, undo), (.redo, redo), (.selectAll, selectAll), (.selectNone, selectNone), (.invertSelection, invertSelection),
             (.extensions, extensions), (.dualPane, dualPane), (.shelf, shelf),
@@ -117,6 +134,12 @@ final class CommandBarView: FlippedView {
             guard x + 36 <= r - 8 else { break }
             place(b, x, 36)
             x += 36 + 2
+        }
+        for b in custom {
+            let w = b.intrinsicContentSize.width
+            guard x + w <= r - 8 else { break }
+            place(b, x, w)
+            x += w + 2
         }
     }
 
@@ -136,6 +159,9 @@ enum ListColumn: String, CaseIterable {
     case name, modified, created, type, size, tags, git
     /// Where each item is: only in listings gathered from many folders (a search, a tag).
     case folder
+    /// Online-only or on this device: only in a cloud folder (Google Drive, iCloud Drive and the
+    /// other File Providers), as the Windows app's Status column in a sync folder (issue 1719).
+    case status
     /// More columns (Windows' "More columns…", prop_chooser.rs): the file's own properties,
     /// read from Spotlight.
     case dimensions, duration, artist, album, title, camera
@@ -156,6 +182,7 @@ enum ListColumn: String, CaseIterable {
         case .tags: String(localized: "Tags")
         case .git: String(localized: "Git status")
         case .folder: String(localized: "Folder")
+        case .status: String(localized: "Status")
         case .dimensions: String(localized: "Dimensions")
         case .duration: String(localized: "Length")
         case .artist: String(localized: "Artist")
@@ -173,6 +200,7 @@ enum ListColumn: String, CaseIterable {
         case .tags: 120
         case .git: 100
         case .folder: 240
+        case .status: 190
         case .dimensions: 110
         case .duration: 80
         case .artist, .album, .title, .camera: 140
@@ -180,11 +208,11 @@ enum ListColumn: String, CaseIterable {
     }
 
     /// Tags, Git status and the properties are shown, not sorted by.
-    var sortable: Bool { self != .tags && self != .git && self != .folder && !isProperty }
+    var sortable: Bool { self != .tags && self != .git && self != .folder && self != .status && !isProperty }
 
     var sort: SortColumn {
         switch self {
-        case .name, .tags, .git, .folder, .dimensions, .duration, .artist, .album, .title, .camera: .name
+        case .name, .tags, .git, .folder, .status, .dimensions, .duration, .artist, .album, .title, .camera: .name
         case .modified: .modified
         case .created: .created
         case .type: .kind
@@ -370,7 +398,10 @@ final class FileRowView: NSTableRowView, NSViewToolTipOwner {
         let box = NSRect(x: 6, y: bounds.minY + inset, width: bounds.width - 6 - (6 + geometry.gutter), height: bounds.height - inset)
         if isSelected && onLens { return }
         if isSelected {
-            Draw.roundedRect(box, radius: Metrics.radiusSmall, fill: p.selection)
+            // among alternating row colours the plain selection fill is about as faint as a
+            // stripe: there it takes a tint of the accent, so the row stands out (issue 1526)
+            let fill = AppSettings.alternatingRows ? p.accent.withAlphaComponent(p.dark ? 0.26 : 0.16) : p.selection
+            Draw.roundedRect(box, radius: Metrics.radiusSmall, fill: fill)
             if isCursor {
                 p.selectionBorder.setStroke()
                 let path = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: Metrics.radiusSmall, yRadius: Metrics.radiusSmall)
@@ -460,10 +491,18 @@ final class TextCellView: HoverView {
     var topInset: CGFloat = 0 { didSet { needsDisplay = true } }
     var isLink = false { didSet { needsDisplay = true } }
     var onClick: (() -> Void)?
+    /// A 14 px icon before the text (the Status column's cloud or check), in the accent
+    /// colour or a quiet one.
+    var icon: (name: String, accent: Bool)? { didSet { needsDisplay = true } }
 
     override func draw(_ dirtyRect: NSRect) {
         let p = Palette.of(self)
-        let r = NSRect(x: leadPad, y: topInset, width: max(bounds.width - leadPad - trailPad, 0), height: bounds.height - topInset)
+        var r = NSRect(x: leadPad, y: topInset, width: max(bounds.width - leadPad - trailPad, 0), height: bounds.height - topInset)
+        if let icon {
+            Draw.icon(icon.name, in: NSRect(x: r.minX, y: r.minY, width: 14, height: r.height), size: 14, color: icon.accent ? p.accent : p.textTertiary)
+            r.origin.x += 20
+            r.size.width = max(r.width - 20, 0)
+        }
         guard isLink else {
             Draw.text(text, in: r, font: Metrics.textSm, color: p.textSecondary, align: alignRight ? .right : .left)
             return
@@ -538,6 +577,7 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        guard canTrackHover else { setHovered(-1); return }
         setHovered(row(at: convert(event.locationInWindow, from: nil)))
     }
 
@@ -545,17 +585,30 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
 
     private var hoverTimer: Timer?
 
-    private func setHovered(_ r: Int) {
+    private var canTrackHover: Bool {
+        guard let window, window.isKeyWindow, window.attachedSheet == nil, !isHiddenOrHasHiddenAncestor else { return false }
+        return NSApp.modalWindow == nil || NSApp.modalWindow === window
+    }
+
+    private func isValidHoverRow(_ row: Int) -> Bool { row >= 0 && row < numberOfRows }
+
+    private func setHovered(_ row: Int) {
+        let r = isValidHoverRow(row) ? row : -1
         guard r != hoveredRow else { return }
-        (rowView(atRow: hoveredRow, makeIfNecessary: false) as? FileRowView)?.hovered = false
+        if isValidHoverRow(hoveredRow) {
+            (rowView(atRow: hoveredRow, makeIfNecessary: false) as? FileRowView)?.hovered = false
+        }
         hoveredRow = r
-        (rowView(atRow: r, makeIfNecessary: false) as? FileRowView)?.hovered = true
+        if r >= 0 {
+            (rowView(atRow: r, makeIfNecessary: false) as? FileRowView)?.hovered = true
+        }
         // Files › Select on hover: resting on a row for half a second selects it
         hoverTimer?.invalidate()
         guard AppSettings.selectOnHover, r >= 0 else { return }
         hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.hoveredRow == r, NSEvent.pressedMouseButtons == 0 else { return }
+                guard let self, self.canTrackHover, self.hoveredRow == r,
+                      self.isValidHoverRow(r), NSEvent.pressedMouseButtons == 0 else { return }
                 self.list?.hoverSelect(r)
             }
         }
@@ -566,6 +619,19 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         let r = row(at: p)
+        list?.cancelClickRename()
+        // a click on the name of the item already selected, alone: a moment later, its rename
+        // (a slow double click, as in Finder and Explorer), unless a second click opens it first
+        // (not when that click opens the item: Files › Open items with a single click)
+        let renameClick = AppSettings.slowClickRename && r >= 0 && event.clickCount == 1 && list?.opensOnSingleClick(row: r) == false && selectedRowIndexes == IndexSet(integer: r)
+            && event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty
+            && window?.isKeyWindow == true && window?.firstResponder === self && nameTextContains(event, row: r)
+        defer {
+            if renameClick, selectedRowIndexes == IndexSet(integer: r), let up = NSApp.currentEvent, up.type == .leftMouseUp,
+                hypot(up.locationInWindow.x - event.locationInWindow.x, up.locationInWindow.y - event.locationInWindow.y) < 4 {
+                list?.scheduleClickRename(row: r)
+            }
+        }
         // a click on a group's header folds or opens the group
         if r >= 0, let rv = rowView(atRow: r, makeIfNecessary: false) as? FileRowView, let title = rv.groupTitle,
             p.y - rect(ofRow: r).minY < GroupMetrics.header
@@ -579,7 +645,52 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
             if selectedRowIndexes.contains(r) { deselectRow(r) } else { selectRowIndexes([r], byExtendingSelection: true) }
             return
         }
+        // Keep the entire selection available for native file dragging. Only take
+        // over when the next event is a plain release on the same selected row.
+        if r >= 0, event.clickCount == 1, selectedRowIndexes.count > 1,
+           selectedRowIndexes.contains(r),
+           event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty,
+           let window,
+           let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp],
+                                       until: .distantFuture, inMode: .eventTracking, dequeue: false),
+           next.type == .leftMouseUp,
+           row(at: convert(next.locationInWindow, from: nil)) == r {
+            _ = window.nextEvent(matching: .leftMouseUp, until: .distantPast,
+                                 inMode: .eventTracking, dequeue: true)
+            window.makeFirstResponder(self)
+            selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+            return
+        }
+        if r < 0, event.clickCount == 2, !event.modifierFlags.contains(.control) {
+            list?.emptySpaceDoubleClicked()
+            return
+        }
+        if r < 0, event.clickCount == 1, allowsMultipleSelection,
+           !event.modifierFlags.contains(.control) {
+            let initial = selectedRowIndexes
+            let toggle = event.modifierFlags.contains(.command)
+            let extend = event.modifierFlags.contains(.shift)
+            let dragged = SelectionMarquee.track(from: event, in: self) { rect in
+                let rows = self.rows(in: rect)
+                let hits = rows.location == NSNotFound ? IndexSet() : IndexSet(integersIn: rows.location..<(rows.location + rows.length))
+                let selection = toggle ? initial.symmetricDifference(hits) : extend ? initial.union(hits) : hits
+                if selection != selectedRowIndexes { selectRowIndexes(selection, byExtendingSelection: false) }
+            }
+            if !dragged {
+                window?.makeFirstResponder(self)
+                if !toggle && !extend { deselectAll(nil) }
+            }
+            return
+        }
         super.mouseDown(with: event)
+    }
+
+    /// Whether the click landed on the item's name itself (not its icon or the empty part of the row).
+    private func nameTextContains(_ event: NSEvent, row r: Int) -> Bool {
+        guard let cell = view(atColumn: 0, row: r, makeIfNecessary: false) as? NameCellView, let f = cell.textField else { return false }
+        let p = f.convert(event.locationInWindow, from: nil)
+        let w = min(f.attributedStringValue.size().width + 6, f.bounds.width)
+        return p.x >= 0 && p.x <= w && p.y >= 0 && p.y <= f.bounds.height
     }
 
     /// A table hands clicks to its cells' controls only; "Calculate size" is a link drawn by
@@ -589,11 +700,35 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
         return super.validateProposedFirstResponder(responder, for: event)
     }
 
+    /// Right button on an item: a drag with it asks Move / Copy / Alias on the drop (RightDrag).
+    override func rightMouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let r = row(at: p)
+        guard r >= 0, !isBesideName(p, row: r), let list, list.archiveIsNil else { return super.rightMouseDown(with: event) }
+        if !selectedRowIndexes.contains(r) { selectRowIndexes([r], byExtendingSelection: false) }
+        if RightDrag.track(event, in: self, urls: { list.selectedURLs }) { return }
+        super.rightMouseDown(with: event)
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
-        let r = row(at: convert(event.locationInWindow, from: nil))
+        let p = convert(event.locationInWindow, from: nil)
+        var r = row(at: p)
+        if r >= 0 && isBesideName(p, row: r) { r = -1 }
         if r >= 0 && !selectedRowIndexes.contains(r) { selectRowIndexes([r], byExtendingSelection: false) }
         if r < 0 { deselectAll(nil) }
         return list?.contextMenu()
+    }
+
+    /// A point in the Name column well past the end of the item's name. The Name column takes
+    /// the list's free width, so in a full folder the only empty space left to right-click
+    /// for the folder's own menu (New, Disk usage…) is there, as on Windows (issue 239).
+    private func isBesideName(_ p: NSPoint, row r: Int) -> Bool {
+        let c = column(at: p)
+        guard c >= 0, tableColumns[c].identifier.rawValue == ListColumn.name.rawValue,
+              let cell = view(atColumn: c, row: r, makeIfNecessary: false) as? NameCellView,
+              let text = cell.textField else { return false }
+        let end = text.frame.minX + min(text.attributedStringValue.size().width, text.frame.width)
+        return cell.convert(p, from: self).x > end + 24
     }
 
     // macOS's Services and Quick Actions (the Windows app's "Show more options") work on the
@@ -636,6 +771,29 @@ final class StatusBarView: FlippedView {
     var progress = "" { didSet { needsDisplay = true } }
     var progressFraction: Double? { didSet { needsDisplay = true } }
     var performance = "" { didSet { needsDisplay = true } }
+    /// A search is still walking the folders: a small arc turns before the text at the right.
+    var searching = false {
+        didSet {
+            guard searching != oldValue else { return }
+            spin = 0
+            spinTimer?.invalidate()
+            spinTimer = nil
+            if searching {
+                let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.spin = (self.spin + 12).truncatingRemainder(dividingBy: 360)
+                        self.needsDisplay = true
+                    }
+                }
+                RunLoop.main.add(t, forMode: .common)
+                spinTimer = t
+            }
+            needsDisplay = true
+        }
+    }
+    private var spin: Double = 0
+    private var spinTimer: Timer?
     /// A downloaded update: "Restart to update" at the right, as on Windows.
     var update: String? { didSet { if update != oldValue { needsDisplay = true } } }
     var onUpdate: (() -> Void)?
@@ -686,6 +844,18 @@ final class StatusBarView: FlippedView {
         if !right.isEmpty {
             let rw = min(Draw.textWidth(right, font: Metrics.textXs), r.width * 0.6)
             var x = r.maxX - rw
+            if searching {
+                let d: CGFloat = 12
+                let box = NSRect(x: x - 8 - d, y: r.midY - d / 2, width: d, height: d).insetBy(dx: 1, dy: 1)
+                let arc = NSBezierPath()
+                arc.appendArc(withCenter: NSPoint(x: box.midX, y: box.midY), radius: box.width / 2,
+                              startAngle: CGFloat(spin), endAngle: CGFloat(spin + 270), clockwise: false)
+                arc.lineWidth = 1.5
+                arc.lineCapStyle = .round
+                p.accent.setStroke()
+                arc.stroke()
+                x = box.minX - 1
+            }
             if let f = progressFraction {
                 // a thin bar before the text
                 let bar = NSRect(x: x - 8 - 80, y: r.midY - 2, width: 80, height: 4)
@@ -713,6 +883,15 @@ final class StatusBarView: FlippedView {
 @MainActor
 final class CardView: FlippedView {
     var onLayout: (() -> Void)?
+    var blocksFileInteraction = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        blocksFileInteraction ? nil : super.hitTest(point)
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        blocksFileInteraction ? [] : super.accessibilityChildren()
+    }
     /// Dual pane: this card's pane has the keyboard.
     var isActivePane = false { didSet { if isActivePane != oldValue { needsDisplay = true } } }
 

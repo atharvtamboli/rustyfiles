@@ -67,6 +67,18 @@ pub struct Live {
     pub seeding: bool,
     pub uploaded: u64,
     pub eta: Option<u64>,
+    /// A magnet whose file list is still asked of the peers (nothing to show in numbers yet).
+    pub searching: bool,
+}
+
+/// Whether a download is a magnet still getting its file list from the peers: a torrent waiting, with no size yet, no choice to make
+/// and no error (HyperDownload reports it so until the list arrives). Pure.
+pub fn is_searching(v: &Value) -> bool {
+    v.get("hdKind").and_then(Value::as_str) == Some("torrent")
+        && v.get("status").and_then(Value::as_str) == Some("waiting")
+        && num(v, "totalLength") == 0
+        && v.get("hdChoice").and_then(Value::as_bool) != Some(true)
+        && v.get("errorMessage").and_then(Value::as_str).is_none_or(str::is_empty)
 }
 
 fn num(v: &Value, k: &str) -> u64 {
@@ -105,7 +117,22 @@ pub fn live_of(v: &Value) -> Live {
         seeding: v.get("hdSeeding").and_then(Value::as_bool) == Some(true),
         uploaded: num(v, "uploadLength"),
         eta,
+        searching: is_searching(v),
     }
+}
+
+/// The bar of a magnet still looking for its peers: a stripe that goes along it (still, with animations off), in place of an empty
+/// "0 %" (the user, 2026-12-08: a magnet stood at "%0, 0 bayt" with no sign that anything was going on).
+pub fn searching_bar(id: impl Into<ElementId>, p: &Palette) -> AnyElement {
+    let stripe = div().absolute().top_0().h_full().w(relative(0.3)).rounded_full().bg(ember().opacity(0.7));
+    let stripe = if crate::settings::animations() {
+        stripe
+            .with_animation(id, Animation::new(Duration::from_millis(1400)).repeat().with_easing(ease_in_out), |el, t| el.left(relative(t * 1.3 - 0.3)))
+            .into_any_element()
+    } else {
+        stripe.left(relative(0.35)).into_any_element()
+    };
+    div().relative().h(px(6.)).w_full().rounded_full().overflow_hidden().bg(p.divider).child(stripe).into_any_element()
 }
 
 /// One look at the add-on: its downloads (torrents with their piece maps), or `None` when it is not running.
@@ -358,7 +385,8 @@ impl Render for DownloadsView {
         let mut list = v_flex().id("dl-list").flex_1().min_h_0().overflow_y_scroll().px_3().pb_4();
 
         // --- what is downloading
-        let live = self.live.clone().unwrap_or_default();
+        // a finished torrent that goes on sharing is a finished download: it lists under "Bitenler", not here
+        let (seeding, live): (Vec<Live>, Vec<Live>) = self.live.clone().unwrap_or_default().into_iter().partition(|d| d.seeding);
         list = list.child(section_title(t!("İndiriliyor"), Some(live.len().to_string()), None, &p));
         if live.is_empty() {
             let line = if self.live.is_none() { t!("HyperDownload şu an çalışmıyor: bir indirme başlayınca kendiliğinden açılır.") } else { t!("Şu an inen bir şey yok. Bir bağlantıyı herhangi bir klasöre yapıştırın ya da buradan ekleyin.") };
@@ -371,6 +399,7 @@ impl Render for DownloadsView {
         // --- what was downloaded
         let total_size: u64 = self.history.iter().map(|e| e.size).sum();
         let summary = (!self.history.is_empty()).then(|| format!("{} {}, {}", self.history.len(), t!("dosya"), format::size(total_size)));
+        let nothing_finished = self.history.is_empty() && seeding.is_empty();
         let free = self.free.map(|f| format!("{} {}", format::size(f), t!("boş (İndirilenler)")));
         let clear = (!self.history.is_empty()).then(|| {
             div()
@@ -388,7 +417,10 @@ impl Render for DownloadsView {
         });
         list = list.child(div().h(px(1.)).mx_2().mt_3().bg(p.divider));
         list = list.child(section_title(t!("Bitenler"), summary, Some((free, clear)), &p));
-        if self.history.is_empty() {
+        for d in &seeding {
+            list = list.child(seeding_row(d, &p, me.clone()));
+        }
+        if nothing_finished {
             list = list.child(div().px_2().py_3().text_sm().text_color(p.text_secondary).child(t!("Biten indirmeler burada, kapladıkları yerle birlikte listelenir.")));
         }
         for (i, e) in self.history.iter().enumerate() {
@@ -456,7 +488,13 @@ fn col(w: f32, text: impl Into<SharedString>, color: Hsla) -> Div {
 fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement {
     let paused = d.status == "paused";
     let failed = d.status == "error";
-    let sizes = if d.total > 0 { format!("{} / {}", format::size(d.done), format::size(d.total)) } else { format::size(d.done) };
+    let sizes = if d.searching {
+        String::new()
+    } else if d.total > 0 {
+        format!("{} / {}", format::size(d.done), format::size(d.total))
+    } else {
+        format::size(d.done)
+    };
     let speed = if paused {
         t!("Duraklatıldı").to_string()
     } else if d.seeding {
@@ -467,12 +505,12 @@ fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement 
         String::new()
     };
     let eta = d.eta.filter(|_| !paused && d.speed > 0).map(eta_text).unwrap_or_default();
-    let caption = if d.choosing {
+    let caption = if d.searching {
+        t!("Eşler aranıyor…").to_string()
+    } else if d.choosing {
         t!("Dosyaların seçilmesi bekleniyor").to_string()
     } else if d.seeding {
-        // what it gave back, and the share of the download that is
-        let ratio = if d.total > 0 { d.uploaded as f64 / d.total as f64 } else { 0.0 };
-        format!("{} {} · {} {:.2} · {} {}", d.links, t!("eş"), t!("oran"), ratio, format::size(d.uploaded), t!("gönderildi"))
+        seeding_caption(d)
     } else if failed {
         d.error.clone()
     } else if d.torrent {
@@ -480,7 +518,13 @@ fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement 
     } else {
         format!("{} {}", d.links, t!("bağlantı"))
     };
-    let bar = if d.torrent { map_bar(&d.map, d.total, d.done, p) } else { segment_bar(&d.segments, d.total, d.done, p) };
+    let bar = if d.searching {
+        searching_bar(("dl-search", hash_of(&d.gid)), p)
+    } else if d.torrent {
+        map_bar(&d.map, d.total, d.done, p)
+    } else {
+        segment_bar(&d.segments, d.total, d.done, p)
+    };
     let (g1, g2, m1, m2) = (d.gid.clone(), d.gid.clone(), me.clone(), me);
     let toggle = icon_button(("dl-toggle", hash_of(&d.gid)), if paused || failed { L::Play } else { L::Pause }, if paused || failed { t!("Sürdür") } else { t!("Duraklat") }, p).on_click(move |_, _, cx| {
         let method = if paused || failed { "aria2.unpause" } else { "aria2.pause" };
@@ -511,16 +555,79 @@ fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement 
                         .child(col(90., speed, if paused { p.text_tertiary } else { p.text }))
                         .child(col(70., eta, p.text_secondary)),
                 )
+                .child(div().w_full().child(bar))
+                // (own line: at the bar's side the longer texts ran over it)
+                .child(div().w_full().truncate().text_xs().text_color(if failed { p.danger } else { p.text_tertiary }).child(caption)),
+        )
+        .child(h_flex().flex_shrink_0().gap_1().child(toggle).child(cancel))
+        .into_any_element()
+}
+
+/// The line under a seeding torrent: its peers, its share ratio and what it has sent. Pure.
+fn seeding_caption(d: &Live) -> String {
+    let ratio = if d.total > 0 { d.uploaded as f64 / d.total as f64 } else { 0.0 };
+    format!("{} {} · {} {:.2} · {} {}", d.links, t!("eş"), t!("oran"), ratio, format::size(d.uploaded), t!("gönderildi"))
+}
+
+/// A finished torrent that goes on sharing, in the Finished list: a full bar, what it gives back, and a button to stop sharing.
+fn seeding_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement {
+    let gid = d.gid.clone();
+    let stop = icon_button(("dl-seed-stop", hash_of(&d.gid)), L::X, t!("Paylaşımı durdur"), p).on_click(move |_, _, cx| {
+        let _ = me.update(cx, |v, cx| v.command("aria2.remove", gid.clone(), cx));
+    });
+    h_flex()
+        .px_2()
+        .py_2()
+        .gap_3()
+        .items_center()
+        .rounded(theme::RADIUS_SM)
+        .hover(|s| s.bg(p.hover))
+        .child(div().size(px(32.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(8.)).bg(p.card_bg).child(Icon::new(L::FolderDown).size(px(16.)).text_color(ember())))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
                 .child(
                     h_flex()
                         .gap_3()
                         .items_center()
-                        .child(div().flex_1().min_w_0().child(bar))
-                        .child(col(90., caption, if failed { p.danger } else { p.text_tertiary })),
-                ),
+                        .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(d.name.clone()))
+                        .child(col(90., format::size(d.total), p.text_secondary))
+                        .child(col(90., t!("Seed ediliyor"), ember())),
+                )
+                // (the whole file is there: a full bar, whatever the piece map says)
+                .child(div().w_full().child(map_bar("", d.total.max(1), d.total.max(1), p)))
+                .child(div().w_full().truncate().text_xs().text_color(p.text_tertiary).child(seeding_caption(d))),
         )
-        .child(h_flex().flex_shrink_0().gap_1().child(toggle).child(cancel))
+        .child(h_flex().flex_shrink_0().child(stop))
         .into_any_element()
+}
+
+/// The tooltip of a finished download's row: where it came from, as the site and a short path. The whole address was shown before,
+/// and a signed link (a cloud drive's, a CDN's) is hundreds of characters of numbers and tokens (hyperdownload issue 8).
+fn source_tip(source: &str) -> String {
+    const MAX: usize = 60;
+    let rest = source.split_once("://").map_or(source, |(_, r)| r);
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let (host, path) = rest.split_once('/').map_or((rest, ""), |(h, p)| (h, p));
+    let host = host.rsplit('@').next().unwrap_or(host);
+    if path.is_empty() {
+        return host.to_string();
+    }
+    let tip = format!("{host}/{path}");
+    if tip.chars().count() <= MAX {
+        return tip;
+    }
+    // the site, then the end of the path (the file's own name is there)
+    let tail: String = path.chars().rev().take(MAX.saturating_sub(host.chars().count() + 3)).collect::<Vec<_>>().into_iter().rev().collect();
+    format!("{host}/…{tail}")
+}
+
+/// A download's id in HyperDownload (16 hex digits): what a download taken from the browser kept as its source before it kept the
+/// address. Such a row has no tooltip. Pure.
+fn is_gid(source: &str) -> bool {
+    source.len() == 16 && source.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn done_row(i: usize, e: &Entry, there: bool, p: &Palette) -> AnyElement {
@@ -534,17 +641,28 @@ fn done_row(i: usize, e: &Entry, there: bool, p: &Palette) -> AnyElement {
         .items_center()
         .rounded(theme::RADIUS_SM)
         .hover(|s| s.bg(p.hover))
-        .when(!e.source.is_empty(), |d| {
-            let src: SharedString = e.source.clone().into();
-            d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(src.clone()).build(w, cx))
-        })
         .when(there, |d| d.cursor_pointer().on_click(move |ev, _, cx| {
             if ev.click_count() >= 2 {
                 crate::folder_view::open_in_background(open.clone(), cx);
             }
         }))
         .child(div().size(px(32.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(8.)).bg(p.card_bg).child(Icon::new(if e.torrent { L::FolderDown } else { L::FileCheck }).size(px(16.)).text_color(if there { ember() } else { p.text_tertiary })))
-        .child(div().flex_1().min_w_0().truncate().text_sm().when(!there, |d| d.text_color(p.text_tertiary).line_through()).child(e.name.clone()))
+        // where it came from is the name's tooltip, not the row's: the row stays hovered over its buttons, and its tooltip came up
+        // there before theirs (hyperdownload issue 8)
+        .child(
+            div()
+                .id(("dl-name", i))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .when(!there, |d| d.text_color(p.text_tertiary).line_through())
+                .when(!e.source.is_empty() && !is_gid(&e.source), |d| {
+                    let src: SharedString = source_tip(&e.source).into();
+                    d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(src.clone()).build(w, cx))
+                })
+                .child(e.name.clone()),
+        )
         .when(!there, |d| d.child(col(80., t!("Silinmiş"), p.text_tertiary)))
         .child(col(90., format::size(e.size), p.text_secondary))
         .child(col(130., when, p.text_tertiary))
@@ -553,8 +671,10 @@ fn done_row(i: usize, e: &Entry, there: bool, p: &Palette) -> AnyElement {
                 .flex_shrink_0()
                 .gap_1()
                 .when(there, |d| {
-                    d.child(icon_button(("dl-show", i), L::FolderOpen, t!("Klasörde göster"), p).on_click(move |_, _, cx| {
-                        crate::workspace::route_ipc(format!("{}{}", crate::workspace::SELECT_TAB_PREFIX, show.display()), cx);
+                    d.child(icon_button(("dl-show", i), L::FolderOpen, t!("Klasörde göster"), p).on_click(move |_, window, cx| {
+                        // (after this window's own update is over: see `show_in_folder_from`)
+                        let (from, file) = (window.window_handle(), show.clone());
+                        cx.defer(move |cx| crate::workspace::show_in_folder_from(from, &file, cx));
                     }))
                 })
                 .child(icon_button(("dl-forget", i), L::X, t!("Listeden kaldır"), p).on_click(move |_, _, _| hd_history::forget(&forget))),
@@ -578,9 +698,10 @@ struct DownloadsWindow {
 }
 
 impl Render for DownloadsWindow {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
         v_flex()
+            .relative()
             .size_full()
             .bg(p.content_bg)
             .child(
@@ -591,6 +712,8 @@ impl Render for DownloadsWindow {
                     .child(h_flex().gap_2().items_center().text_xs().text_color(p.text_secondary).child("HyperDownload")),
             )
             .child(div().flex_1().min_h_0().child(self.view.clone()))
+            // (issue 2371: Add link asks through the prompt dialog and this window must paint it or the click shows nothing)
+            .children(crate::prompt::current(window, cx))
     }
 }
 
@@ -601,21 +724,34 @@ pub fn open_window(cx: &mut App) {
     {
         return;
     }
-    let bounds = WindowBounds::centered(size(px(820.), px(600.)), cx);
+    let bounds = WindowBounds::centered(None, size(px(820.), px(600.)), cx);
     let options = WindowOptions {
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(560.), px(360.))),
         window_background: crate::theme::cleartype_material(WindowBackgroundAppearance::MicaBackdrop),
         ..gpui_kit::component::TitleBar::window_options()
     };
-    match cx.open_window(options, |window, cx| {
+    // (the window opens through a task, a tick later: a second ask in between must not make a second window)
+    static OPENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if OPENING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let opened = cx.open_window(options, |window, cx| {
         window.set_window_title("HyperDownload");
         let view = cx.new(|cx| DownloadsView::new(true, cx));
         cx.new(|_| DownloadsWindow { view })
-    }) {
-        Ok(h) => cx.set_global(OpenWindow(Some(h))),
-        Err(e) => log::warn!("downloads window: {e:#}"),
-    }
+    });
+    cx.spawn(async move |cx| {
+        let result = opened.await;
+        OPENING.store(false, std::sync::atomic::Ordering::Release);
+        match result {
+            Ok(h) => {
+                let _ = cx.update(|cx| cx.set_global(OpenWindow(Some(h))));
+            }
+            Err(e) => log::warn!("downloads window: {e:#}"),
+        }
+    })
+    .detach();
 }
 
 struct OpenWindow(Option<WindowHandle<DownloadsWindow>>);
@@ -639,7 +775,55 @@ mod tests {
         assert_eq!(l.eta, Some(6));
         let t = live_of(&json!({ "gid": "x", "status": "paused", "hdKind": "torrent", "hdTitle": "Film (2026)", "bittorrent": { "info": { "name": "Film.2026.1080p" } }, "hdEta": 40 }));
         assert!(t.torrent);
+        assert!(!t.searching);
         assert_eq!(t.name, "Film (2026)");
         assert_eq!(t.eta, Some(40));
+    }
+
+    /// A magnet still asking its peers for the file list is shown as searching; one waiting for the user's choice, or failed, is not.
+    /// A finished torrent that seeds is told apart by its flag, so the list can move it to Finished.
+    #[test]
+    fn a_seeding_torrent_is_marked_and_counts_its_upload() {
+        let v = json!({ "gid": "x", "status": "active", "totalLength": "140", "completedLength": "140", "uploadLength": "70", "hdKind": "torrent", "hdSeeding": true, "connections": "0" });
+        let l = live_of(&v);
+        assert!(l.seeding && l.torrent);
+        assert_eq!((l.total, l.done, l.uploaded), (140, 140, 70));
+        assert!(!live_of(&json!({ "gid": "y", "status": "active", "hdKind": "torrent" })).seeding);
+    }
+
+    #[test]
+    fn a_magnet_without_its_file_list_is_searching() {
+        let adding = json!({ "gid": "x", "status": "waiting", "totalLength": "0", "completedLength": "0", "hdKind": "torrent", "hdChoice": false, "errorMessage": "" });
+        assert!(live_of(&adding).searching);
+        let choosing = json!({ "gid": "x", "status": "waiting", "totalLength": "0", "hdKind": "torrent", "hdChoice": true });
+        assert!(!live_of(&choosing).searching);
+        let failed = json!({ "gid": "x", "status": "error", "totalLength": "0", "hdKind": "torrent", "errorMessage": "no peers" });
+        assert!(!live_of(&failed).searching);
+        let http = json!({ "gid": "x", "status": "waiting", "totalLength": "0", "hdKind": "http" });
+        assert!(!live_of(&http).searching);
+    }
+}
+
+#[cfg(test)]
+mod source_tip_tests {
+    use super::source_tip;
+
+    #[test]
+    fn a_long_signed_link_shows_its_site_and_the_end_of_its_path() {
+        assert_eq!(source_tip("https://example.com/a/file.zip?sig=123456789"), "example.com/a/file.zip");
+        assert_eq!(source_tip("https://user:pw@host.net"), "host.net");
+        let long = format!("https://drive.example.com/{}/movie.mkv?token={}", "1234567890".repeat(10), "9".repeat(200));
+        let tip = source_tip(&long);
+        assert!(tip.starts_with("drive.example.com/…") && tip.ends_with("movie.mkv"), "{tip}");
+        assert!(tip.chars().count() <= 62, "{tip}");
+    }
+
+    #[test]
+    fn a_kept_download_id_is_not_taken_for_an_address() {
+        assert!(super::is_gid("0000000000000006"));
+        assert!(super::is_gid("00000000000a1f3c"));
+        assert!(!super::is_gid("https://example.com/a.jpg"));
+        assert!(!super::is_gid(r"C:\Users\a\file.torrent"));
+        assert!(!super::is_gid("000000000000006"));
     }
 }

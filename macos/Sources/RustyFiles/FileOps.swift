@@ -29,6 +29,30 @@ enum FileOps {
         return url
     }
 
+    /// Whether `dir` is `src` or lies inside it. The folders up from `dir` (links resolved) are
+    /// compared with `src` by file identity, so a link or other letter case on a disk that
+    /// ignores case can't hide `src` (issue 759). Where the disk gives no identity, the resolved
+    /// paths are compared, without case when the disk ignores it. A link as `src` is copied as
+    /// a link, so it is compared by its own path only.
+    static func isInside(_ dir: URL, _ src: URL) -> Bool {
+        func within(_ d: String, _ s: String) -> Bool { d == s || d.hasPrefix(s + "/") }
+        if within(dir.standardizedFileURL.path, src.standardizedFileURL.path) { return true }
+        let keys: Set<URLResourceKey> = [.fileResourceIdentifierKey, .isSymbolicLinkKey, .volumeSupportsCaseSensitiveNamesKey]
+        guard let values = try? src.resourceValues(forKeys: keys), values.isSymbolicLink != true else { return false }
+        let to = dir.resolvingSymlinksInPath()
+        guard let id = values.fileResourceIdentifier else {
+            let s = src.resolvingSymlinksInPath().path, d = to.path
+            return values.volumeSupportsCaseSensitiveNames == false ? within(d.lowercased(), s.lowercased()) : within(d, s)
+        }
+        var u = to
+        while true {
+            if let other = try? u.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier,
+               other.isEqual(id) { return true }
+            if u.path == "/" { return false }
+            u = u.deletingLastPathComponent()
+        }
+    }
+
     /// Copies (or moves) `urls` into `dir`. A copy into the folder it came from is named
     /// "name - Copy"; anything else whose name is taken gets " (2)" and so on. Nothing is
     /// overwritten. Returns the new items.
@@ -40,7 +64,7 @@ enum FileOps {
             let stem = src.deletingPathExtension().lastPathComponent
             var dest = dir.appendingPathComponent(src.lastPathComponent)
             if move && src.deletingLastPathComponent().standardizedFileURL == dir.standardizedFileURL { continue }
-            if dir.standardizedFileURL.path.hasPrefix(src.standardizedFileURL.path + "/") || dir.standardizedFileURL == src.standardizedFileURL {
+            if isInside(dir, src) {
                 throw Failure(message: String(localized: "“\(src.lastPathComponent)” can’t be put inside itself."))
             }
             if fm.fileExists(atPath: dest.path) {
@@ -69,6 +93,26 @@ enum FileOps {
         return out
     }
 
+    /// As `trash`, but the items on a volume that has no Trash (an SMB share, say) are handed
+    /// back instead of failing the lot, so they can be offered for deleting for good, as Finder
+    /// does (issue 1312).
+    static func trashKeepingNoTrash(_ urls: [URL]) throws -> (moved: [(from: URL, to: URL)], noTrash: [URL]) {
+        var out: [(from: URL, to: URL)] = []
+        var noTrash: [URL] = []
+        for u in urls {
+            var result: NSURL?
+            do {
+                try FileManager.default.trashItem(at: u, resultingItemURL: &result)
+            } catch let e as NSError where e.domain == NSCocoaErrorDomain && e.code == NSFeatureUnsupportedError {
+                noTrash.append(u)
+                continue
+            }
+            if let r = result as URL? { out.append((from: r, to: u)) }
+        }
+        TrashBin.remember(out)
+        return (out, noTrash)
+    }
+
     static func rename(_ url: URL, to name: String) throws -> URL {
         guard !name.contains("/"), name != ".", name != ".." else {
             throw Failure(message: String(localized: "A name can’t contain “/”."))
@@ -81,12 +125,29 @@ enum FileOps {
         try FileManager.default.moveItem(at: url, to: dest)
         return dest
     }
+
+    /// Tells open windows that these folders' contents changed, so inactive panes,
+    /// other windows and volumes without kqueue events refresh at once.
+    @MainActor
+    static func notifyChanged(_ folders: [URL]) {
+        var paths: Set<String> = []
+        for u in folders where u.isFileURL {
+            paths.insert(u.standardizedFileURL.path)
+            paths.insert(u.resolvingSymlinksInPath().standardizedFileURL.path)
+        }
+        guard !paths.isEmpty else { return }
+        NotificationCenter.default.post(name: .rfFoldersChanged, object: paths)
+    }
 }
 
 /// The clipboard for files. macOS has no "cut" for files, so a cut is remembered here along
 /// with the pasteboard's change count: a paste moves only while that copy is still on it.
 extension Notification.Name {
     static let rfCutChanged = Notification.Name("rustyfiles.cutChanged")
+    /// A folder's size was worked out; the object is its path.
+    static let rfFolderSized = Notification.Name("rustyfiles.folderSized")
+    /// Folders whose contents changed through an in-app operation; the object is `Set<String>` of folder paths.
+    static let rfFoldersChanged = Notification.Name("rustyfiles.foldersChanged")
 }
 
 @MainActor

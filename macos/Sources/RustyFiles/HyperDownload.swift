@@ -16,6 +16,59 @@ enum HyperDownload {
 
     static var isInstalled: Bool { Addons.installed(id) != nil }
 
+    // MARK: the browser extension (HyperDownload's register.rs, rf-app hyperdownload.rs)
+
+    /// The name the extension asks its host by, and the extension's ids: unpacked, and the
+    /// Chrome Web Store's; Firefox's by its own id.
+    static let hostName = "com.gelenmedya.hyperdownload"
+    static let extensionIds = ["pbnficneolckhnkmpagjimjbhjahcepa", "leelanjmdoobhhnljlciednenkgkbjjd"]
+    static let firefoxId = "hyperdownload@gelenmedya"
+
+    /// Where each browser looks for its hosts (under Application Support): Chrome, Edge, Brave,
+    /// Chromium, Vivaldi, Arc; Firefox last. Only browsers that are there get one.
+    private static let browsers: [(dir: String, firefox: Bool)] = [
+        ("Google/Chrome", false), ("Microsoft Edge", false), ("BraveSoftware/Brave-Browser", false),
+        ("Chromium", false), ("Vivaldi", false), ("Arc/User Data", false), ("Mozilla", true),
+    ]
+
+    /// After the add-on is installed, and at each start: the host's own settings beside the
+    /// program (host.json: its data folder and where downloads go) and the browsers' host
+    /// manifests pointing at it, so the extension's "Download with HyperDownload" reaches it.
+    nonisolated static func registerBrowserHost() {
+        guard let program = Addons.installed(id)?.program else { return }
+        let fm = FileManager.default
+        let downloads = fm.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        let host: [String: Any] = ["data": dataDir.path, "downloads": downloads.path]
+        if let d = try? JSONSerialization.data(withJSONObject: host, options: [.prettyPrinted, .withoutEscapingSlashes]) {
+            try? d.write(to: program.deletingLastPathComponent().appendingPathComponent("host.json"), options: .atomic)
+        }
+        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        for b in browsers {
+            let base = support.appendingPathComponent(b.dir, isDirectory: true)
+            guard fm.fileExists(atPath: base.path) else { continue }
+            let hosts = base.appendingPathComponent("NativeMessagingHosts", isDirectory: true)
+            try? fm.createDirectory(at: hosts, withIntermediateDirectories: true)
+            var manifest: [String: Any] = ["name": hostName, "description": "HyperDownload, the download manager of rustyfiles", "path": program.path, "type": "stdio"]
+            if b.firefox {
+                manifest["allowed_extensions"] = [firefoxId]
+            } else {
+                manifest["allowed_origins"] = extensionIds.map { "chrome-extension://\($0)/" }
+            }
+            if let d = try? JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .withoutEscapingSlashes]) {
+                try? d.write(to: hosts.appendingPathComponent(hostName + ".json"), options: .atomic)
+            }
+        }
+    }
+
+    /// The add-on removed: the browsers' manifests go with it.
+    nonisolated static func unregisterBrowserHost() {
+        let fm = FileManager.default
+        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        for b in browsers {
+            try? fm.removeItem(at: support.appendingPathComponent(b.dir).appendingPathComponent("NativeMessagingHosts").appendingPathComponent(hostName + ".json"))
+        }
+    }
+
     /// A running HyperDownload: its address and secret.
     struct Rpc: Sendable {
         let port: Int
@@ -52,6 +105,9 @@ enum HyperDownload {
     }
 
     private static func answers(_ r: Rpc) -> Bool { (try? r.call("aria2.getVersion")) != nil }
+
+    /// The add-on when it is running; never started from here (the Downloads page only looks).
+    nonisolated static func running() -> Rpc? { readRpc().flatMap { answers($0) ? $0 : nil } }
 
     /// The running add-on, started first when it is not running. Blocks (up to ~15 s the first
     /// time): off the main thread.
@@ -178,9 +234,10 @@ enum HyperDownload {
         case .link(let u): label(of: u)
         case .torrentFile(let f): f.deletingPathExtension().lastPathComponent
         }
-        final class Flag: @unchecked Sendable { var cancelled = false }
+        final class Flag: @unchecked Sendable { var cancelled = false; var paused = false }
         let flag = Flag()
         let card = StatusCenter.shared.add(title: String(localized: "Downloading: \(label)"), folder: dir, cancel: { flag.cancelled = true })
+        card.pause = { on in flag.paused = on }
         DownloadsHistory.add(label: label, folder: dir)
         Task.detached(priority: .utility) {
             func update(_ body: @escaping @MainActor () -> Void) { DispatchQueue.main.async { MainActor.assumeIsolated(body) } }
@@ -193,6 +250,8 @@ enum HyperDownload {
                 }
                 let gid = gidAny as? String ?? ""
                 var asked = false
+                var paused = false
+                var offered = false
                 while true {
                     Thread.sleep(forTimeInterval: 0.3)
                     if flag.cancelled {
@@ -200,6 +259,10 @@ enum HyperDownload {
                         _ = try? rpc.call("aria2.removeDownloadResult", [gid])
                         update { card.cancelled() }
                         return
+                    }
+                    if flag.paused != paused {
+                        paused = flag.paused
+                        _ = try? rpc.call(paused ? "aria2.pause" : "aria2.unpause", [gid])
                     }
                     guard let v = (try? rpc.call("aria2.tellStatus", [gid])) as? [String: Any] else { continue }
                     func num(_ k: String) -> UInt64 { UInt64(v[k] as? String ?? "") ?? 0 }
@@ -224,16 +287,39 @@ enum HyperDownload {
                         }
                         continue
                     }
+                    // a torrent's video can be watched while it downloads, from the add-on's local
+                    // stream (rf-app hyperdownload.rs): the card gets a Watch button
+                    if !offered, status == "active", v["hdKind"] as? String == "torrent",
+                        let main = Int(v["hdMainFile"] as? String ?? ""),
+                        let files = v["files"] as? [[String: Any]], main >= 1, main <= files.count,
+                        let path = files[main - 1]["path"] as? String, StreamPlayer.canWatch(path),
+                        // (by the id it has now: a torrent whose files were chosen is given a new one, and
+                        // the stream is not found under the old)
+                        let stream = (try? rpc.call("hd.streamUrl", [v["gid"] as? String ?? gid, String(main)])) as? String,
+                        let streamURL = URL(string: stream)
+                    {
+                        offered = true
+                        let name = (path as NSString).lastPathComponent
+                        update { card.watch = { StreamPlayer.play(streamURL, name: name) } }
+                    }
                     if status == "complete" {
+                        // the name it came under (a torrent's folder or file, a link's file) for
+                        // the Downloads page's finished list
+                        let torrentName = (v["bittorrent"] as? [String: Any]).flatMap { ($0["info"] as? [String: Any])?["name"] as? String }
+                        let filePath = (v["files"] as? [[String: Any]])?.first?["path"] as? String
+                        let finalName = v["hdKind"] as? String == "torrent" ? torrentName : filePath.map { ($0 as NSString).lastPathComponent }
+                        let size = max(total, done)
+                        _ = try? rpc.call("aria2.removeDownloadResult", [gid])
                         update {
+                            card.watch = nil
                             card.succeed()
-                            DownloadsHistory.finish(label: label, folder: dir)
+                            DownloadsHistory.finish(label: label, folder: dir, name: finalName, size: size)
                         }
                         return
                     }
                     if status == "error" || status == "removed" {
                         let message = v["errorMessage"] as? String ?? String(localized: "The download stopped.")
-                        update { card.fail(message) }
+                        update { card.watch = nil; card.fail(message) }
                         return
                     }
                 }
@@ -253,6 +339,10 @@ enum DownloadsHistory {
         var folder: String
         var started: Date
         var finished: Date?
+        /// The size it came to (entries from before 1.1.7 have none).
+        var size: UInt64?
+
+        var file: URL { URL(fileURLWithPath: folder).appendingPathComponent(label) }
     }
 
     private static let key = "downloadsHistory"
@@ -266,13 +356,21 @@ enum DownloadsHistory {
         all = [Entry(label: label, folder: folder.path, started: Date())] + all
     }
 
-    static func finish(label: String, folder: URL) {
+    /// The download ended: under the name it came to, when the add-on said one.
+    static func finish(label: String, folder: URL, name: String? = nil, size: UInt64? = nil) {
         var list = all
         if let i = list.firstIndex(where: { $0.label == label && $0.folder == folder.path && $0.finished == nil }) {
             list[i].finished = Date()
+            if let name, !name.isEmpty { list[i].label = name }
+            list[i].size = size
             all = list
         }
     }
 
     static func clear() { all = [] }
+
+    /// Drops one entry (the Downloads page's ×).
+    static func forget(_ e: Entry) {
+        all = all.filter { !($0.label == e.label && $0.folder == e.folder && $0.started == e.started) }
+    }
 }

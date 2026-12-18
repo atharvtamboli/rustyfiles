@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use crate::look::viewer::{Prepared, Probe, Viewer};
 
-const EXTENSIONS: &[&str] = &["csv", "tsv"];
+const EXTENSIONS: &[&str] = &["csv", "tsv", "tab", "psv"];
 const ROWS_MAX: usize = 2000;
 const READ_MAX: u64 = 16 << 20;
 
@@ -26,7 +26,7 @@ struct Table {
 }
 
 /// The separator that splits the first lines most consistently.
-fn detect(sample: &str) -> char {
+pub(crate) fn detect(sample: &str) -> char {
     let lines: Vec<&str> = sample.lines().take(20).filter(|l| !l.trim().is_empty()).collect();
     let mut best = (',', 0usize);
     for sep in ['\t', ';', ',', '|'] {
@@ -45,7 +45,7 @@ fn detect(sample: &str) -> char {
 }
 
 /// RFC 4180-style parsing: quotes, doubled quotes, separators and line breaks inside quotes.
-fn parse(text: &str, sep: char, max_rows: usize) -> (Vec<Vec<String>>, usize) {
+pub(crate) fn parse(text: &str, sep: char, max_rows: usize) -> (Vec<Vec<String>>, usize) {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut field = String::new();

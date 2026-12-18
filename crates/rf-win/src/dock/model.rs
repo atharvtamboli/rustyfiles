@@ -60,6 +60,24 @@ pub struct PinnedApp {
 pub enum Place {
     RecycleBin,
     Downloads,
+    TaskManager,
+}
+
+/// The Recycle Bin's picture for a state the caller knows (issue 887): the icon Windows keeps for "full" or "empty" under the bin's
+/// class (`DefaultIcon`, the user's own choice first), as a resource of its file. The shell's `shell:RecycleBinFolder` picture comes
+/// from its icon cache, which can still hold the old state for a while after the bin changed (the dock asked a second after a file
+/// was restored from the bin and got the full bin, and kept it). `None` when the registry names no picture: the shell's then.
+pub fn recycle_bin_icon(full: bool) -> Option<IconSource> {
+    use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER};
+    const CLSID: &str = "{645FF040-5081-101B-9F08-00AA002F954E}";
+    let value = if full { "full" } else { "empty" };
+    let user = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\CLSID\{CLSID}\DefaultIcon");
+    let machine = format!(r"CLSID\{CLSID}\DefaultIcon");
+    let text = crate::bench::reg_string(HKEY_CURRENT_USER, &user, value).or_else(|| crate::bench::reg_string(HKEY_CLASSES_ROOT, &machine, value))?;
+    // (`reg_string` can hand back what follows the value's end too: an expanded value is shorter than the size Windows reports)
+    let text = text.split(char::from(0)).next().unwrap_or_default();
+    let (file, index) = crate::tasklist::icon_resource(&crate::localized::expand_env(text))?;
+    Some(IconSource::Resource { file, index })
 }
 
 impl Place {
@@ -71,6 +89,7 @@ impl Place {
                 Some(p) => IconSource::File(p),
                 None => IconSource::Shell("shell:Downloads".into()),
             },
+            Place::TaskManager => IconSource::File(super::taskmgr::system_dir().join(super::taskmgr::PROGRAM)),
         }
     }
 
@@ -80,6 +99,7 @@ impl Place {
         match self {
             Place::RecycleBin => "shell:RecycleBinFolder".into(),
             Place::Downloads => crate::known::KnownFolder::Downloads.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "shell:Downloads".into()),
+            Place::TaskManager => "taskmgr".into(),
         }
     }
 }
@@ -96,7 +116,7 @@ pub struct DockApp {
     pub icon: IconSource,
     /// Its task windows, the one used last first (the order [`crate::tasklist::tasks`] gives).
     pub windows: Vec<isize>,
-    /// The foreground window is one of them.
+    /// The foreground window is one of them and is not minimized.
     pub active: bool,
 }
 
@@ -123,7 +143,9 @@ impl DockApp {
         for &w in self.windows.iter().take(3) {
             add(IconSource::Window(w));
         }
-        if looks_packaged(&self.key) {
+        // (not when the app was given a picture of its own: the package logo is ranked first and would replace it, issue 785)
+        let chosen_picture = matches!(&self.icon, IconSource::File(p) if super::iconload::is_picture_file(p));
+        if looks_packaged(&self.key) && !chosen_picture {
             add(IconSource::Packaged(self.key.clone()));
         }
         chain
@@ -151,12 +173,19 @@ pub enum ClickAction {
 }
 
 /// The decision for a click on an app whose task windows are `windows` (last used first) while `foreground` is in front.
-pub fn click_action(windows: &[isize], foreground: isize) -> ClickAction {
+/// `foreground_minimized` is whether that window is minimised: a minimised window can still be the foreground one, so being in front
+/// alone does not make a click a minimise. (Measured on WPS Office: its document window stays the foreground window after another
+/// process minimises it - its home window gives the foreground up. A second minimise was a no-op, so the app could not be restored
+/// by clicking its icon again.)
+pub fn click_action(windows: &[isize], foreground: isize, foreground_minimized: bool) -> ClickAction {
     match windows.first() {
         None => ClickAction::Start,
         Some(&first) => {
-            if windows.contains(&foreground) {
+            if windows.contains(&foreground) && !foreground_minimized {
                 ClickAction::Minimize(foreground)
+            } else if windows.contains(&foreground) {
+                // a minimised window that is still in front: the click restores it, as Windows' own taskbar does
+                ClickAction::Raise(foreground)
             } else {
                 ClickAction::Raise(first)
             }
@@ -174,6 +203,9 @@ pub fn middle_click_action() -> ClickAction {
 /// group's windows. They match when the identities agree, or - a pin with no AppUserModelID of its own, or
 /// a window that sets another one than its shortcut carries (a program that names itself at run time) - when the program is the
 /// same.
+/// The publisher id of Microsoft's own Store packages (`Microsoft.WindowsNotepad_8wekyb3d8bbwe`).
+const MICROSOFT_PUBLISHER: &str = "8wekyb3d8bbwe";
+
 pub fn pin_matches(pin: &PinnedApp, group: &str, tasks: &[Task]) -> bool {
     if let Some(id) = &pin.aumid
         && id == group
@@ -183,7 +215,33 @@ pub fn pin_matches(pin: &PinnedApp, group: &str, tasks: &[Task]) -> bool {
     // A browser's installed site (a Chrome, Edge or Brave web app) is an app of its own, run by the browser's program: its windows are
     // not the browser's, and the browser's windows are not its. Only its own id matches it (issue 150: a web app's window went to the
     // browser's pin, and a closed web app's pin took the browser's windows).
-    if is_web_app(group) || pin.aumid.as_deref().is_some_and(is_web_app) {
+    // The same package under another app id is the same app still (issue 2524: ChatGPT's pinned shortcut and its running window name
+    // two entries of one package, so by id alone the window stood beside the pin as a second icon, with no running mark on the pin).
+    // A package renamed by its publisher keeps the publisher's 13 characters under the new name (`OpenAI.ChatGPT_...!ChatGPT` pinned,
+    // `OpenAI.Codex_...!App` running): the same publisher on the same program is the same app. Another publisher on that program is not
+    // (issue 2391: a Store app hosted by Edge took the Edge pin through the shared program, so the program alone never joins them).
+    // A browser's installed site stays strict in the same way (issue 150): only its own id matches it.
+    let pin_publisher = pin.aumid.as_deref().and_then(|id| id.split_once('!').and_then(|(family, _)| family.rsplit_once('_').map(|(_, pubid)| pubid)));
+    let group_publisher = group.split_once('!').and_then(|(family, _)| family.rsplit_once('_').map(|(_, pubid)| pubid));
+    // Not for Microsoft's own publisher id: its first-party apps are many apps under one publisher and some share a program (the
+    // new Sticky Notes runs in OneNote's), so OneNote's window took a Sticky Notes pin and showed its picture (issue 2522).
+    let same_publisher = pin_publisher.is_some() && pin_publisher == group_publisher
+        && pin_publisher != Some(MICROSOFT_PUBLISHER)
+        && pin.aumid.as_deref().is_some_and(looks_packaged)
+        && looks_packaged(group);
+    if same_publisher && pin.exe.is_some() && pin.exe.as_deref() == tasks.first().and_then(|t| t.exe.as_deref()).map(|p| p.to_string_lossy().to_lowercase()).as_deref() {
+        return true;
+    }
+    // Firefox gives a taskbar tab window a plain UUID as its id (issue 2687: that window matched the Firefox pin by program alone and
+    // the site picture stood on the Firefox pin). A UUID id on a Firefox window or a Firefox pin is a site of its own in the same way.
+    let firefox = pin.exe.as_deref().is_some_and(|exe| exe.ends_with("\\firefox.exe") || exe.ends_with("/firefox.exe"))
+        || tasks.iter().any(|t| t.exe.as_deref().and_then(|exe| exe.file_name()).is_some_and(|name| name.eq_ignore_ascii_case("firefox.exe")));
+    let firefox_site = firefox && (is_uuid(group) || pin.aumid.as_deref().is_some_and(is_uuid));
+    if firefox_site
+        || is_web_app(group)
+        || (looks_packaged(group) && !same_publisher)
+        || pin.aumid.as_deref().is_some_and(|id| is_web_app(id) || (looks_packaged(id) && !same_publisher))
+    {
         return false;
     }
     if let Some(exe) = &pin.exe {
@@ -198,9 +256,16 @@ pub fn pin_matches(pin: &PinnedApp, group: &str, tasks: &[Task]) -> bool {
     false
 }
 
-/// Whether an AppUserModelID (lower case) is a browser's installed site: `chrome._crx_<app id>`, `msedge._crx_…`, `brave._crx_…`.
+/// Whether an AppUserModelID (lower case) is a browser site window: a Chromium site id with `._crx_` in it or a packaged Firefox
+/// taskbar tab id with `:taskbartab` in it.
 pub fn is_web_app(aumid: &str) -> bool {
-    aumid.contains("._crx_")
+    aumid.contains("._crx_") || aumid.contains(":taskbartab")
+}
+
+/// Whether the text is a UUID in its plain hyphenated form.
+fn is_uuid(text: &str) -> bool {
+    let mut parts = text.split('-');
+    [8, 4, 4, 4, 12].into_iter().all(|len| parts.next().is_some_and(|part| part.len() == len && part.bytes().all(|byte| byte.is_ascii_hexdigit()))) && parts.next().is_none()
 }
 
 /// The AppUserModelID of a packaged app looks like `Package.Name_publisherid!AppId`.
@@ -276,8 +341,11 @@ fn relaunch_icon(r: &Relaunch, exe: Option<&PathBuf>, has_icon: impl FnOnce(&Pat
 }
 
 /// The app for a running group, with the reading of a program's resource directory given, so the icon choice is tested without the disk.
-fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: impl Fn(&Path) -> bool) -> DockApp {
+fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: impl Fn(&Path) -> bool, knows_id: &dyn Fn(&str) -> bool) -> DockApp {
     let first = &tasks[0];
+    // (a minimized window is not the active one: Show Desktop minimizes without giving another window the foreground, and the
+    // foreground stayed on it, so the wide mark stayed under an app that was not on the screen)
+    let active = foreground != 0 && tasks.iter().any(|t| t.hwnd == foreground && !t.minimized);
     let windows: Vec<isize> = tasks.iter().map(|t| t.hwnd).collect();
     if shown_by_explorer(group, first) {
         // (the Control Panel showed with File Explorer's icon and name; Windows' taskbar gives it its own)
@@ -285,47 +353,95 @@ fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: im
         let icon = if control_panel { IconSource::Shell("shell:ControlPanelFolder".into()) } else { IconSource::Window(first.hwnd) };
         let launch = control_panel.then(|| Launch::Exe { path: first.exe.clone().unwrap_or_default(), args: "shell:ControlPanelFolder".into() });
         let name = if first.title.is_empty() { fallback_name(tasks) } else { first.title.clone() };
-        return DockApp { key: group.to_string(), name, pinned: false, launch, icon, active: windows.contains(&foreground), windows };
+        return DockApp { key: group.to_string(), name, pinned: false, launch, icon, active, windows };
     }
-    let packaged = first.app_id.as_deref().filter(|id| looks_packaged(id));
     // what the window asks to be started again with comes before its own program (see `tasklist::Relaunch`)
     let again = first.relaunch.as_ref();
-    let launch = match (packaged, again, &first.exe) {
+    // A browser's installed site whose window names nothing to start (a Chrome app window sets only its AppUserModelID) is known by
+    // that id, as a packaged app is: the shell's apps folder has it from the app's Start menu shortcut, with its icon and its start.
+    // By its program it was the browser, with the browser's icon, and a pin made from it started the browser.
+    // Only when the shell does know the id (`knows_id`): with the site's shortcut removed the id names nothing, and a pin made from it
+    // had no icon and started nothing; the browser's program is the better answer then.
+    let by_id = first.app_id.as_deref().filter(|id| looks_packaged(id) || (again.is_none() && is_web_app(&id.to_lowercase()) && knows_id(id)));
+    let launch = match (by_id, again, &first.exe) {
         (Some(id), _, _) => Some(Launch::Packaged(id.to_string())),
         (None, Some(r), _) => Some(Launch::Exe { path: r.program.clone(), args: r.args.clone() }),
         (None, None, Some(exe)) => Some(Launch::Exe { path: exe.clone(), args: String::new() }),
         (None, None, None) => None,
     };
-    let icon = match (packaged, again, &first.exe) {
+    let icon = match (by_id, again, &first.exe) {
         (Some(id), _, _) => IconSource::Packaged(id.to_string()),
         (None, Some(r), _) => relaunch_icon(r, first.exe.as_ref(), has_icon),
         (None, None, Some(exe)) => IconSource::File(exe.clone()),
         (None, None, None) => IconSource::Window(first.hwnd),
     };
-    DockApp { key: group.to_string(), name: fallback_name(tasks), pinned: false, launch, icon, active: windows.contains(&foreground), windows }
+    DockApp { key: group.to_string(), name: fallback_name(tasks), pinned: false, launch, icon, active, windows }
 }
 
 /// The middle island's items: the pinned apps in their given order (each with its windows when it is running), then the running apps
 /// that are not pinned in the order of `groups` (the order the windows first appeared in), then a separator, then the Recycle Bin
 /// and the Downloads folder. A group is taken by the first pin that matches it and by no other.
 pub fn merge(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: isize) -> Vec<DockItem> {
-    merge_with(pins, groups, foreground, super::iconload::has_own_icon_cached)
+    let mut items = merge_with(pins, groups, foreground, super::iconload::has_own_icon_cached, &apps_folder_knows);
+    use_start_menu_icons(&mut items, super::linkicon::start_menu_icon);
+    items
+}
+
+fn use_start_menu_icons(items: &mut [DockItem], start_menu_icon: impl Fn(&Path) -> Option<IconSource>) {
+    for item in items {
+        let DockItem::App(app) = item else { continue };
+        let IconSource::File(program) = &app.icon else { continue };
+        if let Some(icon) = start_menu_icon(program) {
+            app.icon = icon;
+        }
+    }
 }
 
 /// `merge` with the choice of which program files have an icon of their own injected (issue 436: a pin can name a launcher stub
 /// whose shell picture is the generic document icon while its running window knows the real program).
-fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: isize, has_icon: impl Fn(&Path) -> bool) -> Vec<DockItem> {
+/// Whether the shell's apps folder has an app with this AppUserModelID (an installed site's Start menu shortcut gives it one). The
+/// island is built on the interface thread, so the shell is never waited for here: an id not asked about yet counts as known (the
+/// usual case, the site's shortcut is there) while a thread of its own asks the shell, and the answer, kept for five minutes, is
+/// used from the next listing on.
+fn apps_folder_knows(id: &str) -> bool {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static SEEN: Mutex<Option<HashMap<String, (Option<bool>, Instant)>>> = Mutex::new(None);
+    const KEEP: Duration = Duration::from_secs(300);
+    let Ok(mut m) = SEEN.lock() else { return true };
+    let m = m.get_or_insert_with(HashMap::new);
+    if let Some((known, at)) = m.get(id) && at.elapsed() < KEEP {
+        return known.unwrap_or(true);
+    }
+    let last = m.get(id).and_then(|(k, _)| *k).unwrap_or(true);
+    m.insert(id.to_string(), (m.get(id).and_then(|(k, _)| *k), Instant::now()));
+    let id = id.to_string();
+    std::thread::spawn(move || {
+        let known = super::pins::packaged_name(&id).is_some();
+        if let Ok(mut m) = SEEN.lock() {
+            m.get_or_insert_with(HashMap::new).insert(id, (Some(known), Instant::now()));
+        }
+    });
+    last
+}
+
+fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: isize, has_icon: impl Fn(&Path) -> bool, knows_id: &dyn Fn(&str) -> bool) -> Vec<DockItem> {
     let mut groups: Vec<Option<(String, Vec<Task>)>> = groups.into_iter().filter(|(_, t)| !t.is_empty()).map(Some).collect();
     let mut items = Vec::new();
     for pin in pins {
         let hit = groups.iter().position(|g| g.as_ref().is_some_and(|(k, t)| pin_matches(pin, k, t)));
-        let (key, windows, running_icon) = match hit {
+        let (key, windows, active, running_icon) = match hit {
             Some(i) => {
                 let (k, t) = groups[i].take().unwrap_or_default();
-                let running_icon = if t.is_empty() { None } else { Some(running_app_with(&k, &t, foreground, &has_icon).icon) };
-                (k, t.iter().map(|t| t.hwnd).collect::<Vec<_>>(), running_icon)
+                if t.is_empty() {
+                    (k, Vec::new(), false, None)
+                } else {
+                    let app = running_app_with(&k, &t, foreground, &has_icon, knows_id);
+                    (k, app.windows, app.active, Some(app.icon))
+                }
             }
-            None => (pin.aumid.clone().or_else(|| pin.exe.clone()).unwrap_or_else(|| pin.name.to_lowercase()), Vec::new(), None),
+            None => (pin.aumid.clone().or_else(|| pin.exe.clone()).unwrap_or_else(|| pin.name.to_lowercase()), Vec::new(), false, None),
         };
         // A pin's own icon still wins when it is a real icon (a shortcut's icon location, a program with resources). Only a file
         // without any icon of its own - the shell then hands out its generic document picture - yields to the running app's icon.
@@ -339,12 +455,12 @@ fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: 
             pinned: true,
             launch: Some(pin.launch.clone()),
             icon,
-            active: windows.contains(&foreground),
+            active,
             windows,
         }));
     }
     for (k, t) in groups.into_iter().flatten() {
-        items.push(DockItem::App(running_app_with(&k, &t, foreground, &has_icon)));
+        items.push(DockItem::App(running_app_with(&k, &t, foreground, &has_icon, knows_id)));
     }
     items.push(DockItem::Separator);
     items.push(DockItem::Place(Place::RecycleBin));
@@ -353,10 +469,32 @@ fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: 
     items
 }
 
-/// The middle island's items as the user wants them (a Discord request, 2026-11-28): the Recycle Bin and Downloads left out
-/// (`hide_places`), the apps named in `ignored` left out ("chrome.exe, Spotify": a program's file name or the app's name, any case,
+/// Which of the middle island's places are hidden (`Settings::dock_hide_recycle_bin`, `Settings::dock_hide_downloads`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HiddenPlaces {
+    pub recycle_bin: bool,
+    pub downloads: bool,
+}
+
+impl HiddenPlaces {
+    pub const NONE: Self = Self { recycle_bin: false, downloads: false };
+    pub const ALL: Self = Self { recycle_bin: true, downloads: true };
+
+    pub fn hides(self, place: Place) -> bool {
+        match place {
+            Place::RecycleBin => self.recycle_bin,
+            Place::Downloads => self.downloads,
+            // (Task Manager is gated only by its own switch, see `shape`.)
+            Place::TaskManager => false,
+        }
+    }
+}
+
+/// The middle island's items as the user wants them (a Discord request, 2026-11-28): the Recycle Bin and/or Downloads left out
+/// (`hidden_places`), Task Manager added at the end (`show_task_manager`, gated only by its own switch, never by
+/// `hidden_places`), the apps named in `ignored` left out ("chrome.exe, Spotify": a program's file name or the app's name, any case,
 /// separated by commas or semicolons), and a line between the pinned apps and the running ones that are not pinned (`divider`). Pure.
-pub fn shape(items: Vec<DockItem>, hide_places: bool, ignored: &str, divider: bool) -> Vec<DockItem> {
+pub fn shape(items: Vec<DockItem>, hidden_places: HiddenPlaces, ignored: &str, divider: bool, show_task_manager: bool) -> Vec<DockItem> {
     let ignored: Vec<String> = ignored.split([',', ';']).map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
     let is_ignored = |a: &DockApp| {
         let file = match &a.launch {
@@ -377,17 +515,24 @@ pub fn shape(items: Vec<DockItem>, hide_places: bool, ignored: &str, divider: bo
     let mut out: Vec<DockItem> = items
         .into_iter()
         .filter(|i| match i {
-            DockItem::Place(_) => !hide_places,
+            DockItem::Place(p) => !hidden_places.hides(*p),
             DockItem::App(a) => !is_ignored(a),
             DockItem::Separator => true,
         })
         .collect();
-    if hide_places {
+    if !out.iter().any(|i| matches!(i, DockItem::Place(_))) {
         // (the line before the places separates nothing now)
         while matches!(out.last(), Some(DockItem::Separator)) {
             out.pop();
         }
     }
+    if show_task_manager && !out.iter().any(|i| matches!(i, DockItem::Place(Place::TaskManager))) {
+        if !out.is_empty() && !out.iter().any(|i| matches!(i, DockItem::Place(_))) && !matches!(out.last(), Some(DockItem::Separator)) {
+            out.push(DockItem::Separator);
+        }
+        out.push(DockItem::Place(Place::TaskManager));
+    }
+    drop_lone_separator(&mut out);
     if divider {
         let last_pinned = out.iter().rposition(|i| matches!(i, DockItem::App(a) if a.pinned));
         let first_running = out.iter().position(|i| matches!(i, DockItem::App(a) if !a.pinned));
@@ -461,11 +606,17 @@ mod shape_tests {
     #[test]
     fn the_middle_island_follows_the_users_choices() {
         let items = || vec![app("Code", "code.exe", true), app("Chrome", "chrome.exe", false), app("Spotify", "spotify.exe", false), DockItem::Separator, DockItem::Place(Place::RecycleBin), DockItem::Place(Place::Downloads)];
-        assert_eq!(names(&shape(items(), false, "", false)), names(&items()), "nothing asked: as it was");
-        assert_eq!(names(&shape(items(), true, "", false)), ["Code", "Chrome", "Spotify"], "no places, and no line before them");
-        assert_eq!(names(&shape(items(), false, "chrome.exe; SPOTIFY", false)), ["Code", "|", "RecycleBin", "Downloads"], "by file name or by name");
-        assert_eq!(names(&shape(items(), true, "chrome", true)), ["Code", "|", "Spotify"], "a line between the pinned and the running");
-        assert_eq!(names(&shape(items(), true, "spotify, chrome", true)), ["Code"], "no running app left: no line");
+        assert_eq!(names(&shape(items(), HiddenPlaces::NONE, "", false, false)), names(&items()), "nothing asked: as it was");
+        assert_eq!(names(&shape(items(), HiddenPlaces::NONE, "", false, true)), ["Code", "Chrome", "Spotify", "|", "RecycleBin", "Downloads", "TaskManager"], "with Task Manager at the end");
+        assert_eq!(names(&shape(items(), HiddenPlaces::ALL, "", false, true)), ["Code", "Chrome", "Spotify", "|", "TaskManager"], "Task Manager stays when both places are hidden, with its line");
+        assert_eq!(names(&shape(items(), HiddenPlaces::ALL, "", false, false)), ["Code", "Chrome", "Spotify"], "no places, and no line before them");
+        assert_eq!(names(&shape(items(), HiddenPlaces { recycle_bin: true, downloads: false }, "", false, false)), ["Code", "Chrome", "Spotify", "|", "Downloads"], "only the Recycle Bin hidden: Downloads and the line stay");
+        assert_eq!(names(&shape(items(), HiddenPlaces { recycle_bin: false, downloads: true }, "", false, true)), ["Code", "Chrome", "Spotify", "|", "RecycleBin", "TaskManager"], "only Downloads hidden: Task Manager still follows the Recycle Bin");
+        assert_eq!(names(&shape(items(), HiddenPlaces { recycle_bin: true, downloads: false }, "code; chrome; spotify", false, false)), ["Downloads"], "all apps ignored with one place left: no lone leading line");
+        assert_eq!(names(&shape(items(), HiddenPlaces::ALL, "code; chrome; spotify", false, true)), ["TaskManager"], "all apps ignored and both places hidden: Task Manager alone, no lone leading line");
+        assert_eq!(names(&shape(items(), HiddenPlaces::NONE, "chrome.exe; SPOTIFY", false, false)), ["Code", "|", "RecycleBin", "Downloads"], "by file name or by name");
+        assert_eq!(names(&shape(items(), HiddenPlaces::ALL, "chrome", true, false)), ["Code", "|", "Spotify"], "a line between the pinned and the running");
+        assert_eq!(names(&shape(items(), HiddenPlaces::ALL, "spotify, chrome", true, false)), ["Code"], "no running app left: no line");
         let store = || {
             vec![DockItem::App(DockApp {
                 key: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into(),
@@ -477,13 +628,28 @@ mod shape_tests {
                 active: false,
             })]
         };
-        assert!(shape(store(), true, "Spotify.exe", false).is_empty(), "a Store app by the program name people know");
+        assert!(shape(store(), HiddenPlaces::ALL, "Spotify.exe", false, false).is_empty(), "a Store app by the program name people know");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 887: Windows keeps a picture for each state of the bin, and they are not the same one.
+    #[test]
+    fn the_recycle_bin_has_its_own_picture_for_full_and_for_empty() {
+        let (full, empty) = (recycle_bin_icon(true), recycle_bin_icon(false));
+        let (Some(IconSource::Resource { file: ff, index: fi }), Some(IconSource::Resource { file: ef, index: ei })) = (full, empty) else {
+            panic!("no DefaultIcon for the bin's states");
+        };
+        assert!(ff.exists() && ef.exists(), "{ff:?} {ef:?}");
+        assert!(!ff.to_string_lossy().contains('%'), "environment variables expanded");
+        assert_ne!((&ff, fi), (&ef, ei));
+        // and the picture itself comes from the file, not from the shell's icon cache
+        let got = crate::dock::iconload::load_levels(&[IconSource::Resource { file: ff, index: fi }], &[64]).expect("the full bin's picture");
+        assert_eq!(got.levels[0].width, 64);
+    }
 
     fn task(hwnd: isize, exe: &str, id: Option<&str>) -> Task {
         Task { hwnd, title: format!("w{hwnd}"), pid: hwnd as u32, exe: Some(PathBuf::from(exe)), app_id: id.map(String::from), minimized: false, relaunch: None }
@@ -502,6 +668,15 @@ mod tests {
             launch: Launch::Link(PathBuf::from(format!(r"C:\pins\{name}.lnk"))),
             icon: IconSource::File(PathBuf::from(exe.unwrap_or("x.exe"))),
         }
+    }
+
+    #[test]
+    fn a_running_program_takes_the_picture_its_start_menu_shortcut_was_given() {
+        let mut items = merge_with(&[], vec![group(vec![task(1, r"C:\p\player.exe", None)]), group(vec![task(2, r"C:\o\other.exe", None)])], 0, |_| true, &|_| true);
+        let chosen = IconSource::File(PathBuf::from(r"C:\Users\u\AppData\Roaming\player\icons\official.ico"));
+        use_start_menu_icons(&mut items, |p| (p == Path::new(r"C:\p\player.exe")).then(|| chosen.clone()));
+        let icons: Vec<IconSource> = items.iter().filter_map(|i| if let DockItem::App(a) = i { Some(a.icon.clone()) } else { None }).collect();
+        assert_eq!(icons, vec![chosen, IconSource::File(PathBuf::from(r"C:\o\other.exe"))]);
     }
 
     #[test]
@@ -555,9 +730,9 @@ mod tests {
             t
         };
         let pins = vec![pin("Argus", Some(stub), None)];
-        let items = merge_with(&pins, vec![group(vec![window()])], 0, |p| !p.to_string_lossy().contains("launcher"));
+        let items = merge_with(&pins, vec![group(vec![window()])], 0, |p| !p.to_string_lossy().contains("launcher"), &|_| true);
         assert_eq!(apps(&items)[0].icon, IconSource::File(PathBuf::from(real)), "a pinned stub yields to the window's program");
-        let items = merge_with(&pins, vec![group(vec![window()])], 0, |_| true);
+        let items = merge_with(&pins, vec![group(vec![window()])], 0, |_| true, &|_| true);
         assert_eq!(apps(&items)[0].icon, IconSource::File(PathBuf::from(stub)), "a launcher with its own icon keeps the pin's");
     }
 
@@ -579,6 +754,24 @@ mod tests {
 
     fn apps(items: &[DockItem]) -> Vec<&DockApp> {
         items.iter().filter_map(|i| if let DockItem::App(a) = i { Some(a) } else { None }).collect()
+    }
+
+    #[test]
+    fn only_a_non_minimized_foreground_window_gets_the_wide_mark() {
+        let exe = r"C:\d\discord.exe";
+        for pins in [vec![], vec![pin("Discord", Some(exe), None)]] {
+            let mut first = task(10, exe, None);
+            first.minimized = true;
+            for (foreground, minimized, active) in [(0, false, false), (99, false, false), (11, false, true), (10, true, false), (10, false, false)] {
+                let mut second = task(11, exe, None);
+                second.minimized = minimized;
+                let items = merge_with(&pins, vec![group(vec![first.clone(), second])], foreground, |_| true, &|_| false);
+                let a = apps(&items);
+                assert_eq!(a.len(), 1);
+                assert_eq!(a[0].windows, vec![10, 11]);
+                assert_eq!(a[0].active, active, "foreground {foreground}, second minimized {minimized}");
+            }
+        }
     }
 
     #[test]
@@ -650,7 +843,7 @@ mod tests {
         let DockItem::App(a) = &items[0] else { panic!("an app") };
         assert_eq!(a.launch, Some(Launch::Exe { path: PathBuf::from("C:/Steam/steam.exe"), args: "-foreground".into() }));
         assert_eq!(a.name, "Steam", "named after what is started, not after the helper");
-        let chosen = |has_icon: fn(&Path) -> bool| running_app_with("valve.steam.client", &[w.clone()], 0, has_icon).icon;
+        let chosen = |has_icon: fn(&Path) -> bool| running_app_with("valve.steam.client", &[w.clone()], 0, has_icon, &|_| true).icon;
         assert_eq!(chosen(|_| true), IconSource::File(PathBuf::from("C:/Steam/steam.exe")), "a launcher with an icon still supplies it");
         assert_eq!(chosen(|_| false), IconSource::File(PathBuf::from("C:/Steam/bin/cef/steamwebhelper.exe")), "a stub without one does not");
         // a pin of steam.exe (Steam's own shortcut) takes that window: not a pin and a second, running Steam
@@ -712,6 +905,113 @@ mod tests {
     }
 
     #[test]
+    fn a_firefox_site_and_its_browser_keep_their_own_windows() {
+        const FIREFOX: &str = r"C:\Program Files\Mozilla Firefox\firefox.exe";
+        const SITE: &str = "123e4567-e89b-12d3-a456-426614174000";
+        let browser = pin("Firefox", Some(FIREFOX), Some("308046B0AF4A39CB"));
+        let site = pin("eBay", Some(FIREFOX), Some(SITE));
+        let site_window = task(1, FIREFOX, Some(SITE));
+        let tab = task(2, FIREFOX, Some("308046B0AF4A39CB"));
+        // the packaged form of the site id is a site of its own too
+        let packaged = "mozilla.firefox_n80bbvh6b1yt2!app:taskbartab-123e4567-e89b-12d3-a456-426614174000";
+        assert!(!pin_matches(&browser, packaged, &[task(3, FIREFOX, Some(packaged))]));
+        // the site window goes to its own pin though the browser pin comes first and runs the same program (issue 2687)
+        let items = merge(&[browser.clone(), site.clone()], vec![group(vec![site_window]), group(vec![tab.clone()])], 0);
+        let windows = |i: usize| match &items[i] {
+            DockItem::App(a) => a.windows.clone(),
+            _ => panic!("not an app"),
+        };
+        assert_eq!(windows(0), vec![2], "the browser has its own window only");
+        assert_eq!(windows(1), vec![1], "the site has its window");
+        // the site closed: its pin does not take the browser window
+        let items = merge(&[site, browser], vec![group(vec![tab])], 0);
+        assert!(matches!(&items[0], DockItem::App(a) if a.windows.is_empty()));
+        assert!(matches!(&items[1], DockItem::App(a) if a.windows == vec![2]));
+    }
+
+    #[test]
+    fn a_store_app_hosted_by_edge_keeps_its_own_place() {
+        const EDGE: &str = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+        const PRIME: &str = "AmazonVideo.PrimeVideo_pwbj9vvecjh7j!App";
+        let edge = pin("Microsoft Edge", Some(EDGE), Some("msedge"));
+        let prime = pin("Prime Video", Some(EDGE), Some(PRIME));
+        let prime_window = task(1, EDGE, Some(PRIME));
+        let edge_window = task(2, EDGE, Some("msedge"));
+        let items = merge(&[edge.clone(), prime.clone()], vec![group(vec![prime_window.clone()]), group(vec![edge_window.clone()])], 0);
+        let a = apps(&items);
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[0].windows, vec![2], "Edge keeps its own window");
+        assert_eq!(a[1].windows, vec![1], "the Store app has its window");
+        let items = merge(&[edge], vec![group(vec![prime_window])], 0);
+        let a = apps(&items);
+        assert_eq!(a.len(), 2, "the Store app stands on its own when only Edge is pinned");
+        assert!(a[0].windows.is_empty(), "the Edge pin stays empty");
+        assert_eq!(a[1].windows, vec![1]);
+        let items = merge(&[prime], vec![group(vec![edge_window])], 0);
+        let a = apps(&items);
+        assert_eq!(a.len(), 2, "Edge stands on its own when only the Store app is pinned");
+        assert!(a[0].windows.is_empty(), "the Store app pin stays empty");
+        assert_eq!(a[1].windows, vec![2]);
+    }
+
+    #[test]
+    fn a_pinned_store_app_takes_its_window_under_another_id_of_the_same_package() {
+        // Issue 2524: ChatGPT pinned shows no running mark and a second ChatGPT icon stands apart. Its pinned shortcut and its
+        // running window name two entries of one package (the package renamed when the app was unified under OpenAI.Codex), so the
+        // ids differ and, since #2400, the shared program could not join them either: the same package is the same app.
+        const CHATGPT_EXE: &str = r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe";
+        const PINNED: &str = "OpenAI.ChatGPT_2p2nqsd0c76g0!ChatGPT";
+        const RUNNING: &str = "OpenAI.Codex_2p2nqsd0c76g0!App";
+        let chatgpt = pin("ChatGPT", Some(CHATGPT_EXE), Some(PINNED));
+        let window = task(1, CHATGPT_EXE, Some(RUNNING));
+        assert!(pin_matches(&chatgpt, &window.group(), std::slice::from_ref(&window)), "another entry of the same package is this app");
+        let items = merge(&[chatgpt.clone()], vec![group(vec![window])], 0);
+        let a = apps(&items);
+        assert_eq!(a.len(), 1, "one ChatGPT, not a pin and a second icon");
+        assert_eq!(a[0].windows, vec![1], "the pin carries the running mark");
+        assert!(a[0].pinned && a[0].running());
+        // another package on the same program is still another app (issue 2391's rule is untouched)
+        let other_window = task(2, CHATGPT_EXE, Some("AmazonVideo.PrimeVideo_pwbj9vvecjh7j!App"));
+        assert!(!pin_matches(&chatgpt, &other_window.group(), std::slice::from_ref(&other_window)), "a different package never joins by program");
+        // and a window naming no package id at all still does not join a packaged pin by program
+        let plain_window = task(3, CHATGPT_EXE, None);
+        assert!(!pin_matches(&chatgpt, &plain_window.group(), std::slice::from_ref(&plain_window)), "no package on the window: the host program alone is not this app");
+    }
+
+    #[test]
+    fn two_of_microsofts_own_apps_on_one_program_stay_apart() {
+        // Issue 2522: OneNote showed Sticky Notes' picture in the Dock. Both are Microsoft's packages (one publisher id) and the new
+        // Sticky Notes runs in OneNote's program, so the same-publisher rule of issue 2524 joined OneNote's window to the Sticky Notes pin.
+        const ONENOTE: &str = r"C:\Program Files\WindowsApps\Microsoft.Office.OneNote_16001.18000.0_x64__8wekyb3d8bbwe\onenote.exe";
+        let sticky = pin("Sticky Notes", Some(ONENOTE), Some("Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe!App"));
+        let window = task(1, ONENOTE, Some("Microsoft.Office.OneNote_8wekyb3d8bbwe!microsoft.onenoteim"));
+        assert!(!pin_matches(&sticky, &window.group(), std::slice::from_ref(&window)), "OneNote is not Sticky Notes");
+        let items = merge(&[sticky], vec![group(vec![window])], 0);
+        assert_eq!(apps(&items).len(), 2, "the pin and OneNote's own icon");
+    }
+
+    #[test]
+    fn an_installed_site_whose_window_names_no_command_is_known_by_its_id() {
+        // Measured: Chrome's "Orbit" app window sets its AppUserModelID only (no relaunch command, name or icon). By its program it
+        // was "Chrome" with Chrome's icon; the shell's apps folder knows the id from the app's Start menu shortcut.
+        const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        const ID: &str = "Chrome._crx_nmdapfmgcgajkdlodpddjgclnn";
+        let window = task(7, CHROME, Some(ID));
+        let items = merge_with(&[], vec![group(vec![window.clone()])], 0, |_| true, &|_| true);
+        let a = apps(&items)[0].clone();
+        assert_eq!(a.icon, IconSource::Packaged(ID.into()));
+        assert_eq!(a.launch, Some(Launch::Packaged(ID.into())));
+        // pinned from the dock, it is that app, not the browser
+        let pinned = crate::dock::ownpins::pin_from_app(&a).unwrap().to_pinned();
+        assert!(pin_matches(&pinned, &window.group(), std::slice::from_ref(&window)));
+        let tab = task(8, CHROME, Some("Chrome"));
+        // the site's shortcut removed: the shell knows no such id, and the window is the browser's as before
+        let gone = merge_with(&[], vec![group(vec![window.clone()])], 0, |_| true, &|_| false);
+        assert_eq!(apps(&gone)[0].icon, IconSource::File(CHROME.into()));
+        assert!(!pin_matches(&pinned, &tab.group(), std::slice::from_ref(&tab)));
+    }
+
+    #[test]
     fn no_pins_no_windows_leaves_the_places_alone() {
         // (no app: nothing for the separator to separate, issue 160)
         let items = merge(&[], vec![], 0);
@@ -720,12 +1020,20 @@ mod tests {
 
     #[test]
     fn click_decision() {
-        assert_eq!(click_action(&[], 7), ClickAction::Start, "not running: start it");
-        assert_eq!(click_action(&[3, 4], 9), ClickAction::Raise(3), "running, not in front: its last used window");
-        assert_eq!(click_action(&[3, 4], 4), ClickAction::Minimize(4), "in front: minimise the one in front");
-        assert_eq!(click_action(&[3, 4], 3), ClickAction::Minimize(3));
-        assert_eq!(click_action(&[3], 0), ClickAction::Raise(3), "nothing in front at all");
+        assert_eq!(click_action(&[], 7, false), ClickAction::Start, "not running: start it");
+        assert_eq!(click_action(&[3, 4], 9, false), ClickAction::Raise(3), "running, not in front: its last used window");
+        assert_eq!(click_action(&[3, 4], 4, false), ClickAction::Minimize(4), "in front: minimise the one in front");
+        assert_eq!(click_action(&[3, 4], 3, false), ClickAction::Minimize(3));
+        assert_eq!(click_action(&[3], 0, false), ClickAction::Raise(3), "nothing in front at all");
         assert_eq!(middle_click_action(), ClickAction::Start, "middle click: another instance");
+    }
+
+    /// WPS Office's document window stays the foreground window while minimised; a click must restore it, not minimise it again.
+    #[test]
+    fn a_minimised_window_that_is_still_in_front_is_restored_by_the_click() {
+        assert_eq!(click_action(&[3, 4], 3, true), ClickAction::Raise(3), "the window in front is the minimised one");
+        assert_eq!(click_action(&[3, 4], 4, true), ClickAction::Raise(4), "whichever of its windows it is");
+        assert_eq!(click_action(&[3], 0, true), ClickAction::Raise(3), "another window in front: its last used one, as before");
     }
 
     // The shapes below are what this machine has: the taskbar pins Telegram and Spotify by package id; their windows set no id of their
@@ -795,6 +1103,24 @@ mod tests {
         let mut packaged_pin_running = app(merge(&[pin("P", Some(r"C:\i\i.exe"), Some("Pkg.Name_abcdefghijklm!App"))], vec![group(vec![t(5)])], 0));
         packaged_pin_running.windows = vec![5];
         assert_eq!(packaged_pin_running.icon_chain().last(), Some(&IconSource::Packaged("pkg.name_abcdefghijklm!app".into())));
+        // ... but a picture the user gave the pin is never replaced by the package logo (issue 785)
+        packaged_pin_running.icon = IconSource::File(PathBuf::from(r"C:\icons\mine.ico"));
+        assert!(!packaged_pin_running.icon_chain().iter().any(|s| matches!(s, IconSource::Packaged(_))));
+    }
+
+    #[test]
+    fn a_pin_with_a_picture_of_its_own_keeps_it_while_the_app_runs() {
+        // issue 785: the .ico has no icon resources; the merge must not take it for a file without an icon
+        let mut p = pin("Firefox", Some(r"C:\f\firefox.exe"), None);
+        p.icon = IconSource::File(PathBuf::from(r"C:\icons\fox.ico"));
+        let picture_is_an_icon = |f: &Path| super::super::iconload::is_picture_file(f);
+        let items = merge_with(&[p], vec![group(vec![task(7, r"C:\f\firefox.exe", None)])], 0, picture_is_an_icon, &|_| true);
+        match items.into_iter().next() {
+            Some(DockItem::App(a)) => assert_eq!(a.icon, IconSource::File(PathBuf::from(r"C:\icons\fox.ico"))),
+            _ => panic!("an app"),
+        }
+        assert!(super::super::iconload::is_picture_file(Path::new(r"C:\a\B.ICO")));
+        assert!(!super::super::iconload::is_picture_file(Path::new(r"C:\a\b.exe")));
     }
 
     #[test]
@@ -818,6 +1144,8 @@ mod tests {
     fn places_know_their_icon_and_open_argument() {
         assert_eq!(Place::RecycleBin.open_argument(), "shell:RecycleBinFolder");
         assert!(!Place::Downloads.open_argument().is_empty());
+        assert_eq!(Place::TaskManager.open_argument(), "taskmgr");
         assert!(matches!(Place::RecycleBin.icon_source(), IconSource::Shell(_)));
+        assert!(matches!(Place::TaskManager.icon_source(), IconSource::File(_)));
     }
 }

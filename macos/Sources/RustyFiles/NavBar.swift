@@ -31,7 +31,16 @@ final class BreadcrumbView: HoverView {
 
     override var mouseDownCanMoveWindow: Bool { false }
 
+    /// Walking the trail stats every ancestor (standardizedFileURL, resource values,
+    /// display names); on a network share each of those is a round trip, and updateChrome
+    /// asks on every selection change while a folder loads (issue 3390: ~0.65 s of the
+    /// main thread in stat() on one open). A path's trail does not change while the app
+    /// runs, so remember it.
+    private static var segmentsCache: [String: [Segment]] = [:]
+
     static func segments(for url: URL) -> [Segment] {
+        let key = url.absoluteString
+        if let cached = segmentsCache[key] { return cached }
         var result: [Segment] = []
         var u = url.standardizedFileURL
         // (at most 256 levels: never a walk that does not end, issue 429)
@@ -48,7 +57,9 @@ final class BreadcrumbView: HoverView {
             if up.isEmpty || up == u.path { break }
             u = URL(fileURLWithPath: up, isDirectory: true)
         }
-        return result.reversed()
+        let trail = Array(result.reversed())
+        segmentsCache[key] = trail
+        return trail
     }
 
     private static let homeW: CGFloat = 14 + 8
@@ -282,6 +293,14 @@ final class OmnibarView: FlippedView, NSTextFieldDelegate {
         window?.makeFirstResponder(field)
         field.currentEditor()?.selectAll(nil)
         needsDisplay = true
+    }
+
+    /// The filter box opened with `text` already typed (Settings › Typing in a folder filters it).
+    func begin(filterWith text: String) {
+        if mode != .filter { begin(.filter) }
+        field.stringValue += text
+        field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
+        onFilter?(field.stringValue)
     }
 
     /// Back to the breadcrumb (a filter is cleared).

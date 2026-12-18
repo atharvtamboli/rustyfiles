@@ -16,8 +16,9 @@ pub const ID: &str = "hyperdownload";
 /// rustyfiles: show this download as a card of the Status Center.
 pub const FOLLOW_PREFIX: &str = "hd-follow:";
 
-/// The browser extension's id while it is loaded unpacked (from the key in its manifest); the stores' ids join it once it is published.
-const EXTENSION_IDS: &[&str] = &["pbnficneolckhnkmpagjimjbhjahcepa"];
+/// The browser extension's ids: while it is loaded unpacked (from the key in its manifest), and as the Chrome Web Store's item
+/// (made 2026-12-05; the store signs it with a key of its own, which gives it another id). The host talks to these only.
+const EXTENSION_IDS: &[&str] = &["pbnficneolckhnkmpagjimjbhjahcepa", "leelanjmdoobhhnljlciednenkgkbjjd"];
 const HOST_NAME: &str = "com.gelenmedya.hyperdownload";
 
 /// Where the browsers look for native messaging hosts (current user only).
@@ -32,38 +33,82 @@ const HOST_KEYS: &[&str] = &[
 /// rustyfiles' data folder, the Downloads folder and its own exe, so that the host started by a browser finds the same running
 /// program and shows its downloads here) and the browsers' registration of the host (current user's registry, its own keys only).
 pub fn register_host() {
+    register_host_with(&crate::settings::Settings::load())
+}
+
+/// What `host.json` says: the add-on's data folder, the folder downloads go to (`settings`' own, else Windows' Downloads) and
+/// the rustyfiles that shows them.
+fn host_file(settings: &crate::settings::Settings, data: &Path, me: Option<&Path>) -> Value {
+    let downloads = download_folder(settings).unwrap_or_else(|| data.to_path_buf());
+    json!({ "data": data, "downloads": downloads, "rustyfiles": me })
+}
+
+/// [`register_host`] with the settings as they are NOW.
+///
+/// WHY (HyperDownload issue 1: "Files get downloaded in the default download folder even after changing the download folder
+/// destination"). A change in Settings is saved on a thread of its own, and the registration made right after it read the
+/// settings back from the file: mostly the file as it was BEFORE the change, so `host.json` kept the old folder until some later
+/// start of the add-on wrote it again. The page now hands over the settings it has just changed.
+pub fn register_host_with(settings: &crate::settings::Settings) {
     let (Some(exe), Some(data)) = (crate::addons::program(ID), data_dir()) else { return };
     let Some(dir) = exe.parent() else { return };
-    let downloads = download_folder(&crate::settings::Settings::load()).unwrap_or_else(|| data.clone());
-    let me = std::env::current_exe().ok();
-    let host = json!({ "data": data, "downloads": downloads, "rustyfiles": me });
+    let me = std::env::current_exe().ok().map(|e| rf_win::package::launch_path(&e));
+    let host = host_file(settings, &data, me.as_deref());
     let _ = std::fs::write(dir.join("host.json"), serde_json::to_vec_pretty(&host).unwrap_or_default());
     let origins: Vec<String> = EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect();
     let manifest = json!({ "name": HOST_NAME, "description": "HyperDownload, the download manager of rustyfiles", "path": exe, "type": "stdio", "allowed_origins": origins });
     let manifest_path = dir.join("native-host.json");
-    if std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap_or_default()).is_err() {
-        return;
-    }
     // a copy with settings of its own (a test copy) never points the user's browsers at its add-on
-    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some_and(|d| !d.is_empty()) {
+    let test_copy = std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some_and(|d| !d.is_empty());
+    if !test_copy {
+        // The add-on's own registration FIRST, and waited for: Firefox's host, "Open with" for .torrent files and magnet links
+        // when nothing else takes them (HyperDownload issues 6 and 7). It also writes the browsers' manifest, with the extension
+        // ids IT knows: an add-on older than a new id (the Chrome Web Store's, added 2026-12-05) would put the manifest back to its
+        // own list if it ran after ours, and the store's extension would say "Not connected". So ours is written after it, below.
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("--register");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if let Ok(mut child) = cmd.spawn() {
+            // (a few registry writes and one small file: done long before this; a stuck one must not hold us for ever)
+            let until = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+    }
+    if std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap_or_default()).is_err() || test_copy {
         return;
     }
+    #[cfg(windows)]
     for key in HOST_KEYS {
         if let Ok(k) = windows_registry::CURRENT_USER.create(format!("{key}\\{HOST_NAME}")) {
             let _ = k.set_string("", manifest_path.to_string_lossy().as_ref());
         }
     }
-    // the add-on's own registration on top: Firefox's host, "Open with" for .torrent files and magnet links when nothing else takes
-    // them (HyperDownload issues 6 and 7); an older add-on knows only the browsers' part, the same as above
-    let mut cmd = std::process::Command::new(&exe);
-    cmd.arg("--register");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// Whether the browsers' manifest beside the add-on allows every extension id this rustyfiles knows. Pure.
+fn manifest_allows_all(manifest: &Value) -> bool {
+    let allowed: Vec<&str> = manifest["allowed_origins"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    EXTENSION_IDS.iter().all(|id| allowed.iter().any(|o| o.trim_end_matches('/') == format!("chrome-extension://{id}")))
+}
+
+/// At a start of rustyfiles: when the add-on is installed and its browsers' manifest does not allow an extension id this version
+/// knows (the manifest was written by an older rustyfiles, before the extension was in a store), it is written again. Without
+/// this an updated rustyfiles would only do so the next time IT starts the add-on, which someone who only downloads from the
+/// browser never does. Blocking (see [`register_host_with`]): call it off the interface thread.
+pub fn refresh_host_if_stale() {
+    let Some(exe) = crate::addons::program(ID) else { return };
+    let Some(dir) = exe.parent() else { return };
+    let current = std::fs::read(dir.join("native-host.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    if !current.is_some_and(|m| manifest_allows_all(&m)) {
+        register_host();
     }
-    let _ = cmd.spawn();
 }
 
 /// Before the add-on is removed: the browsers forget the host.
@@ -89,12 +134,66 @@ pub fn unregister_host() {
             }
         }
     }
+    #[cfg(windows)]
     for key in HOST_KEYS {
         // (opened for writing: `open` alone gives a read-only key, and removing under it failed quietly)
         if let Ok(k) = windows_registry::CURRENT_USER.options().read().write().open(key) {
             let _ = k.remove_tree(HOST_NAME);
         }
     }
+}
+
+/// A browser the extension can be loaded into by hand: its name and its program.
+pub struct Browser {
+    pub name: &'static str,
+    pub exe: PathBuf,
+}
+
+/// The Chromium browsers installed here (the ones the host is registered for and Windows knows a program path of). Firefox is
+/// not among them: it takes the extension as a package of its own, another way (the add-on's README).
+pub fn browsers() -> Vec<Browser> {
+    // (name, program, a folder its path must have, for a program name that is not the browser's own)
+    // Yandex Browser, Vivaldi, Opera and Opera GX read the hosts from Chromium's and Chrome's keys (both in [`HOST_KEYS`]; their
+    // DLLs name those two, and each one's extension said "Connected" in a profile of its own), so they only lacked a button here.
+    // Yandex Browser's program is plain `browser.exe`.
+    const KNOWN: [(&str, &str, Option<&str>); 6] = [
+        ("Chrome", "chrome.exe", None),
+        ("Edge", "msedge.exe", None),
+        ("Brave", "brave.exe", None),
+        ("Yandex Browser", "browser.exe", Some("yandex")),
+        ("Vivaldi", "vivaldi.exe", None),
+        ("Opera", "opera.exe", None),
+    ];
+    KNOWN
+        .iter()
+        .filter_map(|&(name, exe, folder)| app_path(exe).filter(|p| in_folder(p, folder)).map(|exe| Browser { name: opera_name(name, &exe), exe }))
+        .collect()
+}
+
+/// Opera GX is `opera.exe` too, and Windows keeps one entry for the name: the one installed last. Its folder tells which. Pure.
+fn opera_name(name: &'static str, exe: &Path) -> &'static str {
+    if name == "Opera" && (in_folder(exe, Some("opera gx")) || in_folder(exe, Some("operagx"))) { "Opera GX" } else { name }
+}
+
+/// Whether a program's path has a folder named like `folder` (any case), or `folder` is none. Pure.
+fn in_folder(path: &Path, folder: Option<&str>) -> bool {
+    folder.is_none_or(|f| path.components().any(|c| c.as_os_str().to_string_lossy().to_lowercase().starts_with(f)))
+}
+
+/// A program's path from Windows' "App Paths" (the user's entry first, then the machine's), when the file is there.
+#[cfg(windows)]
+fn app_path(exe: &str) -> Option<PathBuf> {
+    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}");
+    [windows_registry::CURRENT_USER, windows_registry::LOCAL_MACHINE]
+        .iter()
+        .find_map(|root| root.open(&key).ok()?.get_string("").ok())
+        .map(|p| PathBuf::from(p.trim().trim_matches('"')))
+        .filter(|p| p.is_file())
+}
+
+#[cfg(not(windows))]
+fn app_path(_exe: &str) -> Option<PathBuf> {
+    None
 }
 
 /// Shows a download HyperDownload already has (handed over by the browser) as a card, into the Downloads folder.
@@ -313,51 +412,21 @@ pub fn is_link(text: &str) -> bool {
 /// ones suggested, and where the answer goes (`None`: cancelled).
 type Ask = (String, Vec<(String, u64)>, Vec<usize>, std::sync::mpsc::Sender<Option<Vec<usize>>>);
 
-/// Shows the file list with check boxes in the window in front (the suggested files ticked); "İndir" sends the ticked ones.
+/// Shows the torrent's files as a folder tree with check boxes over a main window (the one in front when it is one); "İndir" sends
+/// the ticked ones (`torrent_choice`). Without a main window the suggested files are taken.
 fn ask_files(name: String, files: Vec<(String, u64)>, suggested: Vec<usize>, reply: std::sync::mpsc::Sender<Option<Vec<usize>>>, cx: &mut gpui_kit::App) {
-    use crate::prompt::{Button, Check, Kind};
-    use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
-    let Some(win) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+    let mains = crate::workspace::main_windows(cx);
+    // (only a main window paints the choice: one in front that is Settings or DirectLook would leave the download waiting)
+    let win = cx.active_window().filter(|w| mains.iter().any(|m| m.window_id() == w.window_id())).or_else(|| mains.first().copied());
+    let Some(win) = win else {
         let _ = reply.send(Some(suggested));
         return;
     };
-    let cells: Vec<Rc<Cell<bool>>> = (0..files.len()).map(|i| Rc::new(Cell::new(suggested.contains(&i)))).collect();
-    let checks: Vec<Check> = files
-        .iter()
-        .zip(&cells)
-        .map(|((path, len), on)| Check { label: path.clone().into(), note: rf_core::format::size(*len).into(), on: on.clone() })
-        .collect();
-    let reply = Rc::new(RefCell::new(Some(reply)));
-    let (r1, r2) = (reply.clone(), reply.clone());
-    let picked = cells.clone();
-    let _ = win.update(cx, move |_, window, cx| {
-        crate::prompt::show_checks(
-            name,
-            Some(crate::t!("İndirilecek dosyaları seçin").to_string()),
-            checks,
-            vec![
-                Button::new(crate::t!("İndir"), Kind::Primary, move |_, _, _| {
-                    let chosen: Vec<usize> = picked.iter().enumerate().filter(|(_, c)| c.get()).map(|(i, _)| i).collect();
-                    if chosen.is_empty() {
-                        return Err(crate::t!("En az bir dosya seçin").to_string());
-                    }
-                    if let Some(tx) = r1.borrow_mut().take() {
-                        let _ = tx.send(Some(chosen));
-                    }
-                    Ok(())
-                }),
-                Button::new(crate::t!("İptal"), Kind::Normal, move |_, _, _| {
-                    if let Some(tx) = r2.borrow_mut().take() {
-                        let _ = tx.send(None);
-                    }
-                    Ok(())
-                }),
-            ],
-            window,
-            cx,
-        );
-    });
+    let fallback = reply.clone();
+    let shown = win.update(cx, move |_, window, cx| crate::torrent_choice::open(name, files, suggested, reply, window, cx));
+    if shown.is_err() {
+        let _ = fallback.send(None);
+    }
 }
 
 /// What is downloaded: a link (http, https, magnet) or a `.torrent` file.
@@ -367,6 +436,16 @@ pub enum Source {
     TorrentFile(PathBuf),
     /// A download HyperDownload already has (one the browser extension handed it), by its GID.
     Follow(String),
+}
+
+/// Where a finished download came from, kept for the Downloads page's tooltip. A download the browser extension handed over is
+/// followed by its GID, so its address is the one the add-on's status names; the GID itself was kept before, and the tooltip
+/// showed `0000000000000006` (hyperdownload issue 8). Pure.
+fn history_source(source: &Source, url: &str, status: &Value) -> String {
+    match source {
+        Source::Follow(_) => status.pointer("/files/0/uris/0/uri").and_then(Value::as_str).unwrap_or_default().to_string(),
+        _ => url.to_string(),
+    }
 }
 
 /// Standard base64 (with padding), as aria2's `addTorrent` takes the torrent file.
@@ -515,6 +594,15 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui_kit::App) {
                     .and_then(|p| p.file_name())
                     .map(|n| n.to_string_lossy().into_owned())
                     .or_else(|| v.pointer("/bittorrent/info/name").and_then(Value::as_str).map(str::to_string));
+                // a magnet still getting its file list says so, instead of standing at 0 with nothing going on
+                let name = if crate::downloads_view::is_searching(&v) {
+                    Some(match name {
+                        Some(n) if !n.is_empty() => format!("{n} · {}", crate::t!("Eşler aranıyor…")),
+                        _ => crate::t!("Eşler aranıyor…").to_string(),
+                    })
+                } else {
+                    name
+                };
                 (t.on_progress)(1, 0, name);
                 // a torrent whose file list waits for the user's choice
                 if s.status == "waiting" && v.get("hdChoice").and_then(Value::as_bool) == Some(true) && !asked {
@@ -555,9 +643,13 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui_kit::App) {
                 if !offered && s.status == "active" && v.get("hdKind").and_then(Value::as_str) == Some("torrent") {
                     let main = v.get("hdMainFile").and_then(Value::as_str).and_then(|m| m.parse::<usize>().ok());
                     let file = main.and_then(|m| v["files"].as_array().and_then(|f| f.get(m - 1)).and_then(|f| f["path"].as_str()).map(str::to_string));
+                    // (a magnet, or a torrent whose files were chosen, gets a GID of its own once it runs: `tellStatus` names it and
+                    // `hd.streamUrl` takes only that one; with the GID it was added under it said "only a torrent's files stream" and
+                    // Watch never came. Seen on the Mac with HyperDownload 0.2.0, the add-on's rpc.rs works the same way here.)
+                    let live = v.get("gid").and_then(Value::as_str).unwrap_or(gid.as_str());
                     if let (Some(m), Some(file)) = (main, file)
                         && rf_player::can_open(Path::new(&file))
-                        && let Ok(url) = rpc.call("hd.streamUrl", vec![json!(gid), json!(m.to_string())])
+                        && let Ok(url) = rpc.call("hd.streamUrl", vec![json!(live), json!(m.to_string())])
                         && let Some(url) = url.as_str()
                     {
                         let name = Path::new(&file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -581,7 +673,7 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui_kit::App) {
                                 name,
                                 path: place,
                                 size: s.total.max(s.done),
-                                source: url.clone(),
+                                source: history_source(&source, &url, &v),
                                 torrent,
                                 finished_ms: crate::hd_history::now_ms(),
                             });
@@ -611,6 +703,46 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui_kit::App) {
 mod tests {
     use super::*;
 
+    /// A download taken from the browser keeps its address, not its GID; a link or a torrent file keeps what it was started with.
+    #[test]
+    fn a_download_from_the_browser_keeps_its_address_not_its_id() {
+        let status = json!({ "files": [{ "uris": [{ "uri": "https://example.com/a/photo.jpg", "status": "used" }] }] });
+        let follow = Source::Follow("0000000000000006".into());
+        assert_eq!(history_source(&follow, "0000000000000006", &status), "https://example.com/a/photo.jpg");
+        assert_eq!(history_source(&follow, "0000000000000006", &json!({ "hdKind": "torrent" })), "");
+        let link = Source::Link("https://example.com/b.zip".into());
+        assert_eq!(history_source(&link, "https://example.com/b.zip", &status), "https://example.com/b.zip");
+    }
+
+    /// The store's extension can only talk to the program when the manifest names its id: a manifest an older rustyfiles wrote
+    /// (the unpacked id alone) is found wanting, one with every id is not.
+    #[test]
+    fn a_manifest_without_a_known_extension_id_is_written_again() {
+        let old = json!({ "allowed_origins": ["chrome-extension://pbnficneolckhnkmpagjimjbhjahcepa/"] });
+        assert!(!manifest_allows_all(&old));
+        let all: Vec<String> = EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect();
+        assert!(manifest_allows_all(&json!({ "allowed_origins": all })));
+        assert!(!manifest_allows_all(&json!({})));
+        assert!(EXTENSION_IDS.iter().all(|id| id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))), "an extension id is 32 letters a to p");
+    }
+
+    /// HyperDownload issue 1: the host file says the folder the settings HAVE, not the one a file read back a moment later had.
+    #[test]
+    fn the_host_file_names_the_folder_chosen_in_settings() {
+        let data = Path::new("data-folder");
+        let mut s = crate::settings::Settings::default();
+        s.hd_downloads = "chosen-folder".into();
+        let host = host_file(&s, data, Some(Path::new("rustyfiles.exe")));
+        assert_eq!(host["downloads"], json!("chosen-folder"));
+        assert_eq!(host["data"], json!("data-folder"));
+        assert_eq!(host["rustyfiles"], json!("rustyfiles.exe"));
+        // none chosen: Windows' Downloads folder (or the data folder where Windows names none), never an empty text
+        s.hd_downloads = "  ".into();
+        let host = host_file(&s, data, None);
+        assert!(host["downloads"].as_str().is_some_and(|d| !d.trim().is_empty()));
+        assert_ne!(host["downloads"], json!("chosen-folder"));
+    }
+
     #[test]
     fn a_status_is_read_from_arias_strings() {
         let v = json!({ "status": "active", "totalLength": "1000", "completedLength": "250", "downloadSpeed": "50",
@@ -629,6 +761,24 @@ mod tests {
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64(&[0xff, 0xfe, 0xfd]), "//79");
+    }
+
+    #[test]
+    fn a_plain_browser_exe_counts_only_from_yandex_s_folder() {
+        use std::path::Path;
+        assert!(super::in_folder(Path::new(r"C:\Program Files\Yandex\YandexBrowser\Application\browser.exe"), Some("yandex")));
+        assert!(super::in_folder(Path::new(r"C:\Users\a\AppData\Local\Yandex\YandexBrowser\Application\browser.exe"), Some("yandex")));
+        assert!(!super::in_folder(Path::new(r"C:\Program Files\Other\browser.exe"), Some("yandex")), "another program called browser.exe");
+        assert!(super::in_folder(Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), None));
+    }
+
+    #[test]
+    fn opera_gx_is_told_from_opera_by_its_folder() {
+        use std::path::Path;
+        assert_eq!(super::opera_name("Opera", Path::new(r"C:\Users\a\AppData\Local\Programs\Opera GX\opera.exe")), "Opera GX");
+        assert_eq!(super::opera_name("Opera", Path::new(r"D:\Browsers\OperaGX\opera.exe")), "Opera GX");
+        assert_eq!(super::opera_name("Opera", Path::new(r"C:\Users\a\AppData\Local\Programs\Opera\opera.exe")), "Opera");
+        assert_eq!(super::opera_name("Vivaldi", Path::new(r"D:\Opera GX\vivaldi.exe")), "Vivaldi");
     }
 
     #[test]
@@ -661,7 +811,7 @@ mod e2e {
         // the add-on, installed as the Add-ons page does it
         use sha2::Digest;
         let sha: String = sha2::Sha256::digest(std::fs::read(&zip).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
-        let mut info = crate::addons::AddonInfo { id: ID.into(), name: "HyperDownload".into(), version: "0.1.0".into(), license: "MIT".into(), source: String::new(), files: Default::default() };
+        let mut info = crate::addons::AddonInfo { id: ID.into(), name: "HyperDownload".into(), version: "0.1.0".into(), license: "MIT".into(), source: String::new(), extension: None, files: Default::default(), experimental: false, by: None, author: None, icon: None, summary: None, description: None, usage: None, screenshots: Vec::new() };
         info.files.insert(crate::addons::arch().into(), crate::addons::FileRef { url: zip.display().to_string(), sha256: sha, size: 0 });
         crate::addons::install(&info, &|_, _| {}, &|| false).unwrap();
         // a server: 3 MB with ranges

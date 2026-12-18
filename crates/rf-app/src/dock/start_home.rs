@@ -91,7 +91,7 @@ impl StartView {
     /// Starts reading the recommended entries for this opening (the setting is read now). The entries of the last opening are put away
     /// first: a file that was deleted since must not be shown, not even for the moment the reading takes.
     pub(super) fn load_recs(&mut self, cx: &mut Context<Self>) {
-        self.recs_wanted = cx.global::<Settings>().dock_start_recommended;
+        self.recs_wanted = !self.overview && cx.global::<Settings>().dock_start_recommended;
         self.recs.clear();
         self._recs_task = None;
         if !self.recs_wanted {
@@ -139,7 +139,7 @@ impl StartView {
 
     /// The search field at the top of the panel: a pill, 36 px high, with the keyboard in it. (While the island's glass has grown into
     /// the panel the field stands in the island's row instead and this room holds the header: `start_row.rs`.)
-    pub(super) fn render_search_field(&mut self, pal: Palette) -> impl IntoElement {
+    pub(super) fn render_search_field(&mut self, pal: Palette, frost: bool) -> impl IntoElement {
         let pill = h_flex()
             .h(px(page::SEARCH_H))
             .w_full()
@@ -150,6 +150,9 @@ impl StartView {
             .bg(pal.field_fill().hsla())
             .border_1()
             .border_color(pal.separator().hsla())
+            .relative()
+            // the New Year's frost (seasonal.rs)
+            .children(frost.then(|| crate::seasonal::frost(page::SEARCH_RADIUS, pal.mix < 0.5)))
             .child(Icon::new(L::Search).size(px(16.)).text_color(pal.text_secondary().hsla()))
             .child(div().flex_1().min_w_0().text_size(px(14.)).child(crate::text_menu::input(&self.input).appearance(false)));
         div().flex_shrink_0().px(px(page::SIDE_PAD)).pt(px(page::TOP_PAD)).child(pill)
@@ -158,10 +161,9 @@ impl StartView {
     // ------------------------------------------------------------------ the buttons that change the page
 
     /// "Tümü" (home to all apps) or "Geri" (back): a small soft button with a chevron and a keyboard stop.
-    fn page_button(&self, id: &'static str, label: &'static str, back: bool, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn page_button(&self, id: &'static str, label: &'static str, back: bool, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>, activate: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
         let (hover, pressed, ring) = (pal.hover_fill().hsla(), pal.pressed_fill().hsla(), theme.accent);
         let secondary = pal.text_secondary().hsla();
-        let target = if back { Page::Home } else { Page::All };
         h_flex()
             .id(id)
             .h(px(28.))
@@ -180,7 +182,7 @@ impl StartView {
             .when(back, |d| d.child(Icon::new(L::ChevronLeft).size(px(12.)).text_color(secondary)))
             .child(div().text_size(px(12.)).child(label))
             .when(!back, |d| d.child(Icon::new(L::ChevronRight).size(px(12.)).text_color(secondary)))
-            .on_click(cx.listener(move |this, _, window, cx| this.set_page(target, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| activate(this, window, cx)))
     }
 
     // ------------------------------------------------------------------ the home page
@@ -254,7 +256,8 @@ impl StartView {
         // (the window is taller than the panel by the gap and the island's row while the island's glass has grown into it: `grow_host.rs`)
         // (and a panel that has given up its own bottom row to the island's row has the height it had: the layout counts the row back in)
         let panel_h = f32::from(window.viewport_size().height) - crate::dock::grow_host::extra_bottom(cx) + crate::dock::grow_host::own_row_given_up(cx);
-        let layout = page::home_layout(page::page_room(panel_h, self.notice.is_some()), pins, for_layout);
+        let room = page::page_room(panel_h, self.notice.is_some());
+        let layout = if self.overview { page::overview_layout_in(self.dims, room, pins) } else { page::home_layout_in(self.dims, room, pins, for_layout) };
         self.layout = layout;
         self.grid_page = page::clamp_page(self.grid_page, layout.pages);
         if let Some(Spot::Rec(j)) = self.spot
@@ -283,7 +286,7 @@ impl StartView {
                 }
             }
         }));
-        if pins == 0 {
+        if pins == 0 && !self.overview {
             grid = grid.child(div().h(px(44.)).flex().items_center().text_color(secondary).child(t!("Henüz sabitlenmiş uygulama yok. Bir uygulamaya sağ tıklayıp (ya da Menü tuşuna basıp) “Başlat'a sabitle”yi seçin.")));
         }
         // where the pointer is on the grid is known from its bounds of the last frame (a drag judges the slots by them)
@@ -310,7 +313,7 @@ impl StartView {
                 grid = grid.child(tile.absolute().left(px(col * CELL_W)).top(px(row * page::TILE_H)));
             }
         } else {
-            for row in shown.chunks(page::COLS) {
+            for row in shown.chunks(self.dims.cols) {
                 let mut line = h_flex().h(px(page::TILE_H)).flex_shrink_0();
                 for &i in row {
                     let Some(tile) = self.grid_tile(i, pal, theme, cx) else { continue };
@@ -415,9 +418,12 @@ impl StartView {
             .size_full()
             .px(px(PAD))
             .when(folder_open, |d| d.opacity(0.08))
-            .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(t!("Sabitlenenler"), text)).child(self.page_button("start-all", t!("Tümü"), false, pal, theme, cx)))
-            .child(grid)
+            .when(!self.overview || pins > 0, |d| d
+                .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(t!("Sabitlenenler"), text))
+                    .when(!self.overview, |h| h.child(self.page_button("start-all", t!("Tümü"), false, pal, theme, cx, |this, window, cx| this.set_page(Page::All, window, cx)))))
+                .child(grid))
             .children(recommended)
+            .when(self.overview, |d| d.child(self.apps_section(pal, theme, true, pins > 0, cx)))
             .into_any_element()
     }
 
@@ -428,6 +434,10 @@ impl StartView {
             let text = if self.apps_failed && !self.loading { t!("Uygulama listesi okunamadı. Yeniden denemek için paneli kapatıp açın.") } else { t!("Uygulamalar yükleniyor…") };
             return div().px(px(PAD)).text_color(pal.text_secondary().hsla()).child(text).into_any_element();
         }
+        div().size_full().flex().flex_col().px(px(PAD)).child(self.apps_section(pal, theme, false, false, cx)).into_any_element()
+    }
+
+    fn apps_section(&self, pal: Palette, theme: ThemePalette, overview: bool, after_pins: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.rows.len();
         let list = uniform_list(
             "start-all-apps",
@@ -450,6 +460,9 @@ impl StartView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_secondary().hsla())
                             .child(h)
+                            .when(overview, |d| d.rounded(px(6.))
+                                .hover(move |s| s.bg(hover)).cursor_pointer()
+                                .on_click(cx.listener(|this, _, window, cx| this.open_alphabet(window, cx))))
                             .into_any_element(),
                         Row::App(ai) => {
                             let Some(app) = this.apps.get(ai).cloned() else { return div().h(px(ROW_H)).into_any_element() };
@@ -487,13 +500,46 @@ impl StartView {
         .flex_1()
         .min_h_0();
 
+        let button = if overview {
+            self.page_button("start-index", "A–Z", false, pal, theme, cx, |this, window, cx| this.open_alphabet(window, cx))
+        } else {
+            self.page_button("start-back", t!("Geri"), true, pal, theme, cx, |this, window, cx| this.set_page(Page::Home, window, cx))
+        };
         v_flex()
-            .size_full()
-            .px(px(PAD))
-            .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(t!("Tüm uygulamalar"), pal.text().hsla())).child(self.page_button("start-back", t!("Geri"), true, pal, theme, cx)))
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .when(after_pins, |d| d.mt(px(page::SECTION_GAP)))
+            .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(t!("Tüm uygulamalar"), pal.text().hsla())).child(button))
             .child(div().h(px(8.)).flex_shrink_0())
             .child(list)
             .child(div().h(px(12.)).flex_shrink_0())
+    }
+
+    pub(super) fn render_alphabet(&self, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> AnyElement {
+        let (hover, text, secondary) = (pal.hover_fill().hsla(), pal.text().hsla(), pal.text_secondary().hsla());
+        let cells = startlist::jump_index(&self.rows, self.turkish);
+        let mut grid = v_flex().items_center().w_full().py(px(16.));
+        for (line, items) in cells.chunks(INDEX_COLS).enumerate() {
+            let mut row = h_flex().w(px(44. * INDEX_COLS as f32)).flex_shrink_0();
+            for (column, &(label, target)) in items.iter().enumerate() {
+                let i = line * INDEX_COLS + column;
+                let cell = div().id(("start-index-cell", i)).size(px(44.)).flex().items_center().justify_center().rounded(px(6.));
+                row = row.child(if let Some(target) = target {
+                    cell.text_color(text).cursor_pointer().hover(move |s| s.bg(hover))
+                        .when(self.alphabet == Some(i), |d| d.bg(theme.selection))
+                        .child(label.to_string())
+                        .on_click(cx.listener(move |this, _, window, cx| this.jump_to_header(target, window, cx)))
+                } else {
+                    cell.text_color(secondary.opacity(0.55)).child(label.to_string())
+                });
+            }
+            grid = grid.child(row);
+        }
+        v_flex().size_full().px(px(PAD))
+            .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(t!("Tüm uygulamalar"), text))
+                .child(self.page_button("start-index-back", t!("Geri"), true, pal, theme, cx, |this, window, cx| this.close_alphabet(window, cx))))
+            .child(div().id("start-alphabet").flex_1().min_h_0().overflow_y_scroll().child(grid))
             .into_any_element()
     }
 
@@ -570,6 +616,18 @@ mod tests {
         let back = Settings::parse_lenient_pub(&toml::to_string_pretty(&off).unwrap()).unwrap();
         assert!(!back.dock_start_recommended, "off survives a save and a load");
         assert!(Settings::parse_lenient_pub("dock_start_recommended = 3\n").unwrap().dock_start_recommended, "a wrong value falls back to the default");
+    }
+
+    #[test]
+    fn the_start_overview_is_opt_in() {
+        use crate::settings::Settings;
+        assert!(!Settings::default().dock_start_app_overview);
+        assert!(!Settings::parse_lenient_pub("dock_start_recommended = true\n").unwrap().dock_start_app_overview);
+        assert!(Settings::parse_lenient_pub("dock_start_app_overview = true\n").unwrap().dock_start_app_overview);
+        // the panel's size: 100 % unless chosen, kept through a save and a load
+        assert_eq!(Settings::default().dock_start_size, 100);
+        assert_eq!(Settings::parse_lenient_pub("theme = \"dark\"\n").unwrap().dock_start_size, 100);
+        assert_eq!(Settings::parse_lenient_pub("dock_start_size = 130\n").unwrap().dock_start_size, 130);
     }
 
     #[test]

@@ -116,12 +116,20 @@ pub struct Folder {
     order: RwLock<Vec<u32>>,
     /// For a gathered listing (tag results): the folder each entry is in; empty otherwise.
     homes: Vec<PathBuf>,
+    /// The folders' sizes worked out so far, by name: sorting by size uses them (issue 1348).
+    dir_sizes: RwLock<std::collections::HashMap<String, u64>>,
+    /// The type-ahead text and when its last letter landed (issue 2347): one folder's typing,
+    /// gone after 900 ms idle and when the listing is re-arranged (a new folder, a re-sort).
+    typeahead: RwLock<(String, std::time::Instant)>,
 }
 
 impl Folder {
     /// A listing made from entries that are not on the disk (a folder inside an archive).
     pub(crate) fn from_entries(path: PathBuf, entries: Vec<Entry>) -> Folder {
-        Folder { path, entries, order: RwLock::new(Vec::new()), homes: Vec::new() }
+        Folder {
+            path, entries, order: RwLock::new(Vec::new()), homes: Vec::new(),
+            dir_sizes: Default::default(), typeahead: RwLock::new((String::new(), std::time::Instant::now())),
+        }
     }
 }
 
@@ -134,8 +142,11 @@ impl Folder {
     ) -> Result<Arc<Self>, FsError> {
         let path = PathBuf::from(path);
         let entries = list(&path)?;
-        let folder = Folder { path, entries, order: RwLock::new(Vec::new()), homes: Vec::new() };
-        folder.arrange(column, ascending, folders_first, show_hidden, String::new());
+        let folder = Folder {
+            path, entries, order: RwLock::new(Vec::new()), homes: Vec::new(), dir_sizes: Default::default(),
+            typeahead: RwLock::new((String::new(), std::time::Instant::now())),
+        };
+        folder.arrange(column, ascending, folders_first, show_hidden, String::new(), None, true);
         Ok(Arc::new(folder))
     }
 
@@ -145,18 +156,25 @@ impl Folder {
     pub fn gathered(
         label: String, paths: Vec<String>, column: SortColumn, ascending: bool, folders_first: bool, show_hidden: bool,
     ) -> Arc<Self> {
-        let found: Vec<(PathBuf, Entry)> = paths
-            .par_iter()
-            .filter_map(|p| {
-                let p = PathBuf::from(p);
-                let dir = p.parent()?.to_path_buf();
-                let e = entry(&dir, p.file_name()?)?;
-                Some((dir, e))
-            })
-            .collect();
+        let one = |p: &String| {
+            let p = PathBuf::from(p);
+            let dir = p.parent()?.to_path_buf();
+            let e = entry(&dir, p.file_name()?)?;
+            Some((dir, e))
+        };
+        // A short list is read on this thread: while a search runs its walk keeps every thread of
+        // the pool busy, and the first hits shown while it goes on would wait for the walk's end.
+        let found: Vec<(PathBuf, Entry)> = if paths.len() <= 2000 {
+            paths.iter().filter_map(one).collect()
+        } else {
+            paths.par_iter().filter_map(one).collect()
+        };
         let (homes, entries): (Vec<PathBuf>, Vec<Entry>) = found.into_iter().unzip();
-        let folder = Folder { path: PathBuf::from(label), entries, order: RwLock::new(Vec::new()), homes };
-        folder.arrange(column, ascending, folders_first, show_hidden, String::new());
+        let folder = Folder {
+            path: PathBuf::from(label), entries, order: RwLock::new(Vec::new()), homes, dir_sizes: Default::default(),
+            typeahead: RwLock::new((String::new(), std::time::Instant::now())),
+        };
+        folder.arrange(column, ascending, folders_first, show_hidden, String::new(), None, true);
         Arc::new(folder)
     }
 
@@ -202,29 +220,143 @@ impl Folder {
         self.order.read().unwrap().iter().position(|&i| *self.entries[i as usize].name == *name).map(|r| r as u32)
     }
 
+    /// Type-ahead ("find as you type", issue 2347): `typed` extends the text typed in the
+    /// last 900 ms and the row to select is the next shown name starting with it, wrapping.
+    /// `cursor` is the selected row; a fresh text (or one letter pressed again and again,
+    /// which cycles through the matches, as the Windows list does) starts after it, a text
+    /// being extended at it. Threads the buffer like the Windows list's
+    /// (`folder_view.rs` `on_typeahead`); the match itself is rf-core's `typeahead_row`.
+    pub fn typeahead_row(&self, typed: String, cursor: Option<u32>) -> Option<u32> {
+        let order = self.order.read().unwrap();
+        let names: Vec<&str> = order.iter().map(|&i| self.entries[i as usize].shown()).collect();
+        let now = std::time::Instant::now();
+        let mut guard = self.typeahead.write().unwrap();
+        let fresh = guard.0.is_empty() || now.duration_since(guard.1) > std::time::Duration::from_millis(900);
+        if fresh {
+            guard.0.clear();
+        }
+        // a control character or the empty text never starts or extends a search
+        if typed.is_empty() || typed.chars().any(|c| c.is_control()) {
+            return None;
+        }
+        guard.0.push_str(&rf_core::entry::fold_case(&typed));
+        guard.1 = now;
+        // repeating one letter cycles through its matches instead of looking for "ooo"
+        let single_repeat = guard.0.chars().count() > 1 && guard.0.chars().all(|c| Some(c) == guard.0.chars().next());
+        let needle: &str = if single_repeat { guard.0.split_at(guard.0.chars().next().unwrap().len_utf8()).0 } else { &guard.0 };
+        let from = match cursor {
+            Some(c) if fresh || single_repeat => c as usize + 1,
+            Some(c) => c as usize,
+            None => 0,
+        };
+        rf_core::entry::typeahead_row(&names, needle, from).map(|r| r as u32)
+    }
+
+    /// Which items these rows show, as numbers that survive `arrange` (the order changes, the
+    /// items do not). A re-sort keeps the selection by these, not by name: search results can
+    /// hold two `same.txt` from different folders (#1975).
+    pub fn items_at(&self, rows: Vec<u32>) -> Vec<u32> {
+        let order = self.order.read().unwrap();
+        rows.iter().filter_map(|&r| order.get(r as usize).copied()).collect()
+    }
+
+    /// The rows these items (from `items_at`) have now; the ones filtered out are left out.
+    pub fn rows_of_items(&self, items: Vec<u32>) -> Vec<u32> {
+        let want: std::collections::HashSet<u32> = items.into_iter().collect();
+        self.order.read().unwrap().iter().enumerate().filter(|(_, i)| want.contains(i)).map(|(r, _)| r as u32).collect()
+    }
+
+    /// The sizes worked out for folders here (name → bytes), for sorting by size; the next
+    /// `arrange` uses them.
+    pub fn set_dir_sizes(&self, sizes: std::collections::HashMap<String, u64>) {
+        *self.dir_sizes.write().unwrap() = sizes;
+    }
+
     /// Re-sorts and re-filters in memory; the disk is not read again. `filter` keeps the items
     /// whose name contains it, ignoring case (Turkish-aware: "I" matches "ı"); "" keeps all.
-    pub fn arrange(&self, column: SortColumn, ascending: bool, folders_first: bool, show_hidden: bool, filter: String) {
+    /// `then_column` (a grouped list): the items `column` cannot tell apart (one group's) are
+    /// sorted by it, `then_ascending` giving its direction.
+    pub fn arrange(
+        &self, column: SortColumn, ascending: bool, folders_first: bool, show_hidden: bool, filter: String,
+        then_column: Option<SortColumn>, then_ascending: bool,
+    ) {
         let spec = SortSpec {
             key: column.into(),
             dir: if ascending { SortDir::Asc } else { SortDir::Desc },
             dirs_first: folders_first,
             files_first: false,
         };
+        let then = then_column.map(|c| SortSpec {
+            key: c.into(),
+            dir: if then_ascending { SortDir::Asc } else { SortDir::Desc },
+            dirs_first: false,
+            files_first: false,
+        });
         // a part of the name, a * / ? pattern, ext:pdf or kind:video (see namequery)
         let query = crate::namequery::NameQuery::parse(&filter);
-        let mut idx: Vec<u32> = (0..self.entries.len() as u32)
-            .into_par_iter()
-            .filter(|&i| {
-                let e = &self.entries[i as usize];
-                (show_hidden || !e.is_hidden())
-                    && (show_system_files() || !is_system_file(&e.name))
-                    && (query.is_empty() || query.matches(e.shown()))
-            })
-            .collect();
-        idx.par_sort_unstable_by(|&a, &b| spec.compare(&self.entries[a as usize], &self.entries[b as usize]));
+        let keep = |&i: &u32| {
+            let e = &self.entries[i as usize];
+            (show_hidden || !e.is_hidden())
+                && (show_system_files() || !is_system_file(&e.name))
+                && (query.is_empty() || query.matches(e.shown()))
+        };
+        // A short list is arranged on this thread: a search's walk keeps every thread of the pool
+        // busy, and the first hits shown while it goes on would wait for the walk's end.
+        let small = self.entries.len() <= 2000;
+        let mut idx: Vec<u32> = if small {
+            (0..self.entries.len() as u32).filter(keep).collect()
+        } else {
+            (0..self.entries.len() as u32).into_par_iter().filter(keep).collect()
+        };
+        // by size, a folder counts with the size worked out for it; one not counted yet goes
+        // last, whichever way the column is sorted (issue 1348: folders stayed in name order)
+        let sizes = self.dir_sizes.read().unwrap().clone();
+        let by_size = matches!(column, SortColumn::Size) && !sizes.is_empty();
+        let size_of = |e: &Entry| if e.is_dir() { sizes.get(&*e.name).copied() } else { Some(e.size) };
+        let cmp = |&a: &u32, &b: &u32| -> std::cmp::Ordering {
+            let (ea, eb) = (&self.entries[a as usize], &self.entries[b as usize]);
+            if by_size && (ea.is_dir() || eb.is_dir()) {
+                if folders_first && ea.is_dir() != eb.is_dir() {
+                    return if ea.is_dir() { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+                }
+                let o = match (size_of(ea), size_of(eb)) {
+                    (Some(x), Some(y)) => if ascending { x.cmp(&y) } else { y.cmp(&x) },
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                };
+                return o.then_with(|| ea.name.to_lowercase().cmp(&eb.name.to_lowercase()));
+            }
+            match &then {
+                Some(t) => spec.compare_key(ea, eb).then_with(|| t.compare(ea, eb)),
+                None => spec.compare(ea, eb),
+            }
+        };
+        if small { idx.sort_unstable_by(cmp) } else { idx.par_sort_unstable_by(cmp) }
         *self.order.write().unwrap() = idx;
+        // a re-arranged listing (a new folder, a re-sort, a filter) starts the type-ahead text
+        // over: letters typed in the old order must not look anything up in the new one (issue 2347)
+        *self.typeahead.write().unwrap() = (String::new(), std::time::Instant::now());
     }
+}
+
+/// The shared crates' own texts (archive errors, file operations…) in the interface's language
+/// (issue 1225): `texts` maps each Turkish text to its translation, from the app's
+/// core-texts.json. Once, at start; without it they stay in Turkish.
+#[uniffi::export]
+pub fn set_core_texts(texts: std::collections::HashMap<String, String>) {
+    let map: std::collections::HashMap<&'static str, &'static str> =
+        texts.into_iter().map(|(k, v)| (&*Box::leak(k.into_boxed_str()), &*Box::leak(v.into_boxed_str()))).collect();
+    if CORE_TEXTS.set(map).is_ok() {
+        rf_core::tr::set_translator(core_text);
+        rf_archive::tr::set_translator(core_text);
+    }
+}
+
+static CORE_TEXTS: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static str>> = std::sync::OnceLock::new();
+
+fn core_text(text: &'static str) -> &'static str {
+    CORE_TEXTS.get().and_then(|m| m.get(text).copied()).unwrap_or(text)
 }
 
 /// Which words the number and date formats use: English ("bytes", "2 h ago", decimal point)
@@ -288,29 +420,41 @@ pub fn format_date(ms: i64) -> String {
 /// a fixed amount of memory. Blocks: off the main thread.
 #[uniffi::export]
 pub fn folder_size_with(path: String, on_disk: bool) -> u64 {
+    use std::collections::HashMap;
     use std::os::unix::fs::MetadataExt;
-    use std::sync::{Mutex, OnceLock};
-    // two sizes at a time, whoever asks: a size never takes every core
-    static SLOTS: OnceLock<(Mutex<usize>, std::sync::Condvar)> = OnceLock::new();
-    let (lock, cv) = SLOTS.get_or_init(|| (Mutex::new(0), std::sync::Condvar::new()));
-    {
-        let mut busy = cv.wait_while(lock.lock().unwrap_or_else(|e| e.into_inner()), |n| *n >= 2).unwrap_or_else(|e| e.into_inner());
-        *busy += 1;
-    }
-    struct Release<'a>(&'a (Mutex<usize>, std::sync::Condvar));
-    impl Drop for Release<'_> {
-        fn drop(&mut self) {
-            *self.0 .0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-            self.0 .1.notify_one();
-        }
-    }
-    let _slot = Release(SLOTS.get().expect("slots"));
-
+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
+    // which drive it is on, first: the limits below are per drive, so a walk stuck on one (a share
+    // that stopped answering) never holds up the sizes of another (issue 963)
     let root = Path::new(&path);
     let Ok(m) = fs::metadata(root) else { return 0 };
     let dev = m.dev();
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
-    let pool = POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(2).thread_name(|i| format!("rf-size-{i}")).build().expect("size pool"));
+    // two sizes at a time on a drive, whoever asks: a size never takes every core
+    static SLOTS: OnceLock<(Mutex<HashMap<u64, usize>>, Condvar)> = OnceLock::new();
+    let slots = SLOTS.get_or_init(|| (Mutex::new(HashMap::new()), Condvar::new()));
+    {
+        let mut busy = slots.1.wait_while(slots.0.lock().unwrap_or_else(|e| e.into_inner()), |b| b.get(&dev).copied().unwrap_or(0) >= 2).unwrap_or_else(|e| e.into_inner());
+        *busy.entry(dev).or_insert(0) += 1;
+    }
+    struct Release(&'static (Mutex<HashMap<u64, usize>>, Condvar), u64);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            if let Some(n) = self.0 .0.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&self.1) {
+                *n = n.saturating_sub(1);
+            }
+            self.0 .1.notify_all();
+        }
+    }
+    let _slot = Release(slots, dev);
+
+    // and two threads per drive for the folders under it
+    static POOLS: OnceLock<Mutex<HashMap<u64, Arc<rayon::ThreadPool>>>> = OnceLock::new();
+    let pool = POOLS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(dev)
+        .or_insert_with(|| Arc::new(rayon::ThreadPoolBuilder::new().num_threads(2).thread_name(|i| format!("rf-size-{i}")).build().expect("size pool")))
+        .clone();
     // the folder's own files here; its folders on the pool, each walked by size_walk
     let mut total = 0u64;
     let mut dirs = Vec::new();
@@ -441,6 +585,58 @@ mod system_files_tests {
     }
 }
 
+#[cfg(test)]
+mod typeahead_tests {
+    use super::{Folder, SortColumn};
+    use rf_core::entry::{Entry, EntryKind};
+    use std::path::PathBuf;
+
+    fn folder(names: &[&str]) -> Folder {
+        let entries: Vec<Entry> = names.iter().map(|n| {
+            let kind = if n.ends_with('/') { EntryKind::Dir } else { EntryKind::File };
+            Entry::new(n.trim_end_matches('/'), kind, 0, 0, 0, 0)
+        }).collect();
+        let f = Folder::from_entries(PathBuf::from("/tmp"), entries);
+        f.arrange(SortColumn::Name, true, false, true, String::new(), None, true);
+        f
+    }
+
+    #[test]
+    fn typing_selects_the_next_match_and_extending_stays_on_it() {
+        // sorted by name: .orbstack, OrbStack, Pictures, ote.txt (issue 2347's home folder)
+        let f = folder(&["OrbStack/", "ote.txt", "Pictures/", ".orbstack"]);
+        assert_eq!(f.typeahead_row("o".into(), None), Some(1)); // OrbStack: the dot is part of the dotfolder's name
+        assert_eq!(f.typeahead_row("r".into(), Some(1)), Some(1)); // "or": stays on OrbStack
+        assert_eq!(f.typeahead_row("b".into(), Some(1)), Some(1)); // "orb": still OrbStack
+        assert_eq!(f.typeahead_row("z".into(), Some(1)), None); // "orbz": nothing starts with it
+    }
+
+    #[test]
+    fn a_fresh_letter_starts_after_the_cursor_and_one_letter_repeated_cycles() {
+        let f = folder(&["apple", "avocado", "banana"]);
+        assert_eq!(f.typeahead_row("a".into(), Some(0)), Some(1)); // fresh: after apple
+        assert_eq!(f.typeahead_row("a".into(), Some(1)), Some(0)); // repeating "a" wraps back to apple
+    }
+
+    #[test]
+    fn a_rearranged_listing_forgets_the_typed_text() {
+        let f = folder(&["apple", "berry"]);
+        assert_eq!(f.typeahead_row("a".into(), None), Some(0));
+        assert_eq!(f.typeahead_row("p".into(), Some(0)), Some(0)); // "ap" stays on apple
+        f.arrange(SortColumn::Name, false, false, true, String::new(), None, true); // reversed: berry, apple
+        // a fresh "p" now: nothing starts with p from row 1 on (wrapping to apple would need "ap")
+        assert_eq!(f.typeahead_row("p".into(), Some(1)), None);
+    }
+
+    #[test]
+    fn control_and_empty_texts_are_not_searches() {
+        let f = folder(&["apple"]);
+        assert_eq!(f.typeahead_row("".into(), None), None);
+        assert_eq!(f.typeahead_row("\u{1b}".into(), None), None);
+        assert_eq!(f.typeahead_row("\n".into(), None), None);
+    }
+}
+
 /// `UF_HIDDEN` from `<sys/stat.h>`: hidden in Finder without a leading dot (`chflags hidden`).
 const UF_HIDDEN: u32 = 0x8000;
 
@@ -497,6 +693,15 @@ fn flags(_: &fs::Metadata) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_crates_speak_the_interface_language() {
+        let t = "Klasör oluşturulamadı: {path}";
+        super::set_core_texts([(t.to_string(), "Could not create the folder: {path}".to_string())].into_iter().collect());
+        assert_eq!(rf_core::tr::tr(t), "Could not create the folder: {path}");
+        assert_eq!(rf_archive::tr::tr(t), "Could not create the folder: {path}");
+        assert_eq!(rf_core::tr::tr("başka bir metin"), "başka bir metin");
+    }
+
     use super::*;
 
     #[test]
@@ -511,17 +716,48 @@ mod tests {
         let names: Vec<String> = (0..f.count()).map(|r| f.item(r).unwrap().name).collect();
         assert_eq!(names, ["b.txt", "dir2", "dir10"]);
         assert_eq!(f.total(), 4);
-        f.arrange(SortColumn::Name, true, false, false, "DIR".into());
+        f.arrange(SortColumn::Name, true, false, false, "DIR".into(), None, true);
         assert_eq!(f.count(), 2);
-        f.arrange(SortColumn::Name, true, true, false, String::new());
+        f.arrange(SortColumn::Name, true, true, false, String::new(), None, true);
         assert_eq!(f.item(0).unwrap().name, "dir2", "folders first");
-        f.arrange(SortColumn::Size, false, false, true, String::new());
+        f.arrange(SortColumn::Size, false, false, true, String::new(), None, true);
         assert_eq!(f.item(0).unwrap().name, "b.txt");
+        // folders by the sizes worked out for them (issue 1348): dir2 counted big, dir10 not counted (last)
+        f.set_dir_sizes([("dir2".to_string(), 1_000_000u64)].into_iter().collect());
+        f.arrange(SortColumn::Size, false, false, true, String::new(), None, true);
+        assert_eq!(f.item(0).unwrap().name, "dir2");
+        assert_eq!(f.item(f.count() - 1).unwrap().name, "dir10");
+        f.set_dir_sizes(Default::default());
+        f.arrange(SortColumn::Size, false, false, true, String::new(), None, true);
         assert_eq!(f.item(0).unwrap().size, 5);
         assert!(f.row_of(".secret".into()).is_some());
         assert_eq!(folder_size(d.display().to_string()), 5);
         assert!(matches!(Folder::open(d.join("nope").display().to_string(), SortColumn::Name, true, false, false), Err(FsError::NotFound { .. })));
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_grouped_list_sorts_each_group_by_the_column_picked() {
+        let d = tempfile_dir("grouped");
+        let at = |n: &str, secs: u64| {
+            let p = d.join(n);
+            fs::write(&p, b"x").unwrap();
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+        };
+        at("a.dmg", 1_000);
+        at("b.dmg", 3_000);
+        at("c.docx", 2_000);
+        at("d.docx", 4_000);
+        let f = Folder::open(d.display().to_string(), SortColumn::Name, true, false, false).unwrap();
+        // grouped by type (ascending), newest first inside each type
+        f.arrange(SortColumn::Kind, true, false, false, String::new(), Some(SortColumn::Modified), false);
+        let names: Vec<String> = (0..f.count()).map(|r| f.item(r).unwrap().name).collect();
+        assert_eq!(names, ["b.dmg", "a.dmg", "d.docx", "c.docx"]);
+        f.arrange(SortColumn::Kind, true, false, false, String::new(), Some(SortColumn::Modified), true);
+        let names: Vec<String> = (0..f.count()).map(|r| f.item(r).unwrap().name).collect();
+        assert_eq!(names, ["a.dmg", "b.dmg", "c.docx", "d.docx"]);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -535,6 +771,27 @@ mod tests {
         assert_eq!(f.count(), 2);
         assert_eq!(f.child_path(0).unwrap(), a.join("one.txt").display().to_string());
         assert_eq!(f.child_path(1).unwrap(), b.join("two.txt").display().to_string());
+        let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+    }
+
+    #[test]
+    fn a_resort_keeps_the_same_items_selected_when_two_share_a_name() {
+        let a = tempfile_dir("same-a");
+        let b = tempfile_dir("same-b");
+        fs::write(a.join("same.txt"), [0u8; 16]).unwrap();
+        fs::write(b.join("same.txt"), [0u8; 4096]).unwrap();
+        let paths = vec![a.join("same.txt").display().to_string(), b.join("same.txt").display().to_string()];
+        let f = Folder::gathered("rustyfiles:search".into(), paths, SortColumn::Size, false, true, false);
+        let big = f.child_path(0).unwrap();
+        assert_eq!(big, b.join("same.txt").display().to_string());
+        let keep = f.items_at(vec![0]);
+        f.arrange(SortColumn::Size, true, true, false, String::new(), None, true);
+        let rows = f.rows_of_items(keep);
+        assert_eq!(rows, [1]);
+        assert_eq!(f.child_path(1).unwrap(), big);
+        let both = f.items_at(vec![0, 1]);
+        f.arrange(SortColumn::Size, false, true, false, String::new(), None, true);
+        assert_eq!(f.rows_of_items(both), [0, 1]);
         let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
     }
 

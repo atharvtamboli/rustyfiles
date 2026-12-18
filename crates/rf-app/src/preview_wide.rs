@@ -176,8 +176,13 @@ impl Preview {
                     .border_1()
                     .border_color(p.border)
                     .text_xs()
-                    .when(!md, |d| d.font_family("Cascadia Mono").text_color(p.text_secondary).child(text.clone()))
-                    .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone())))
+                    // (right-to-left lines and Markdown blocks are drawn by `rtl_markdown`: the toolkit lays them out left to right)
+                    .when(!md, |d| {
+                        d.font_family("Cascadia Mono")
+                            .text_color(p.text_secondary)
+                            .child(code_text(&text, self.spans.as_ref().filter(|(sp, _)| *sp == path).map(|(_, s)| s.as_ref()), window, cx))
+                    })
+                    .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions())))
                     .into_any_element(),
             )
         } else {
@@ -206,7 +211,8 @@ impl Preview {
 
     /// The hash action of the pane: a button that opens the file's hashes in Properties. Folders have none.
     fn wide_hash(&mut self, path: &Path, e: &Entry, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if e.is_dir() {
+        // (none for a file on an SFTP server: hashing reads the file, which is on the server, issue 1379)
+        if e.is_dir() || rf_win::sftp::is_sftp(path) {
             return None;
         }
         let path2 = path.to_path_buf();

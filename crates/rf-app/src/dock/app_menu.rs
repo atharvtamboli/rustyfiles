@@ -274,6 +274,10 @@ fn basis_changed(then: &Basis, now: Option<Basis>) -> bool {
 fn watch_once(serial: u64, cx: &mut App) -> bool {
     let Some(h) = cx.try_global::<MenuHost>() else { return false };
     let (Some(made), true) = (h.made.as_ref(), h.open && h.serial == serial) else { return false };
+    if crate::snip::active(cx) {
+        cx.global_mut::<MenuHost>().mouse_was_down = geo::any_button_down();
+        return true;
+    }
     let hwnd = made.hwnd;
     let (rect, opened_at, been_front, was_down, then) = (h.rect, h.opened_at, h.been_front, h.mouse_was_down, h.basis);
     if host::is_fullscreen(cx) {
@@ -294,6 +298,10 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
         let h = cx.global_mut::<MenuHost>();
         h.been_front |= front;
         h.mouse_was_down = down;
+    }
+    // (a screenshot is being taken: the menu stays to be in the picture, as the dock's panels do; see `panel::watch_once`)
+    if fg != 0 && fg != hwnd && rf_win::dock::fullscreen::is_capture_overlay(fg) {
+        return true;
     }
     if outside {
         close(CloseCause::ClickOutside, cx);
@@ -414,7 +422,10 @@ impl MenuView {
         };
         // rustyfiles' Start: the app's pin there too, when Start is ours and the app is in its "All apps" (issue 174)
         let fixed = model::with_start_row(fixed, super::start::dock_pin_state(&app, cx));
-        let fixed = model::with_window_rows(fixed, &monitors);
+        let mut fixed = model::with_window_rows(fixed, &monitors);
+        if super::hyperfloat::enabled(cx) && let Some(at) = fixed.iter().position(|r| *r == Fixed::FitToScreen) {
+            fixed.insert(at + 1, Fixed::HyperFloat);
+        }
         self.active = Some(Active { app, windows, jump, icon, display_name: None, menu: Menu::new(fixed), sections: Vec::new() });
         self.shown = true;
         self.closing = false;
@@ -427,7 +438,7 @@ impl MenuView {
 
     fn on_shown(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.popup.is_none() && self.shown {
-            self.popup = Some(PopupGlass::start_panel(self.hwnd, dark));
+            self.popup = Some(PopupGlass::start_dock_panel(self.hwnd, dark));
             self._watch = Some(glass_watch::watch(cx, |this: &mut Self| this.popup.as_mut()));
         }
         window.focus(&self.focus, cx);
@@ -575,7 +586,11 @@ impl MenuView {
             }
             RowId::Fixed(Fixed::Properties) => {
                 if let Some(file) = a.app.launch.as_ref().and_then(|l| l.file()).map(|p| p.to_path_buf()) {
-                    std::thread::spawn(move || {
+                    // On the shell's STA thread, as the file manager and the desktop open it (issue 1402): Windows' property sheet
+                    // stays tied to the thread that asked for it, and a thread that ended at once left only "The properties for
+                    // this item are not available" in a window titled Desktop (seen with a probe: the same file opened from such a
+                    // thread gave that box, from the STA thread its Properties).
+                    rf_win::sta::run(move |_| {
                         if let Err(e) = rf_win::shell::properties(&file) {
                             log::warn!("dock: the properties could not be opened: {e:#}");
                         }
@@ -623,6 +638,11 @@ impl MenuView {
                             rf_win::dock::launch::activate(w.hwnd);
                         }
                     });
+                }
+            }
+            RowId::Fixed(Fixed::HyperFloat) => {
+                if let Some(w) = a.windows.first().copied() {
+                    super::hyperfloat::open(w, cx);
                 }
             }
             RowId::Fixed(Fixed::CloseWindow) => {
@@ -767,6 +787,7 @@ fn fixed_label(f: Fixed, app_name: &str) -> (Option<L>, String) {
         Fixed::Properties => (Some(L::Wrench), t!("Özellikler").to_string()),
         Fixed::MoveToMonitor(n) => (Some(L::Monitor), format!("{}: {n}", t!("Monitörde aç"))),
         Fixed::FitToScreen => (Some(L::Maximize2), t!("Ekrana sığdır").to_string()),
+        Fixed::HyperFloat => (Some(L::Maximize2), t!("HyperFloat'ta aç").to_string()),
         Fixed::Pin => (Some(L::Pin), t!("Dock'a sabitle").to_string()),
         Fixed::Unpin => (Some(L::PinOff), t!("Dock'tan kaldır").to_string()),
         Fixed::PinStart => (Some(L::Pin), t!("Başlat'a sabitle").to_string()),
@@ -785,7 +806,7 @@ impl Render for MenuView {
         }
         let (pal, _) = host::frame_palette(&self.island, window);
         let dark = pal.mix < 0.5;
-        let fill = glass_watch::panel_fill(dark, self.popup.as_ref().is_none_or(|g| g.fallback()));
+        let fill = glass_watch::dock_panel_fill(dark, self.popup.as_ref().is_none_or(|g| g.fallback()));
         let frame = match self.anim {
             Some((t, opening)) => geo::frame(t.elapsed().as_millis() as u32, opening, crate::settings::animations()),
             None => geo::Frame { opacity: 1.0, drop_px: 0.0, done: true },

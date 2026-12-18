@@ -47,6 +47,9 @@ pub struct FakeWorld {
     pub desktop: Desktop,
     pub now: u64,
     pub explorer_shell: bool,
+    pub fullscreen_active: bool,
+    /// Only these monitors (by id) have the full-screen program in front; empty: every monitor does while `fullscreen_active`.
+    pub fullscreen_on: Vec<String>,
     pub list_fails: bool,
     pub hide_fails: Vec<isize>,
     pub show_fails: Vec<isize>,
@@ -60,6 +63,10 @@ pub struct FakeWorld {
     /// Windows whose `hide` is accepted and takes effect only at the next `wait_hidden` (a moment later).
     pub hide_late: Vec<isize>,
     queued_hides: Vec<Target>,
+    /// Windows whose `hide` takes effect only after the wait for it gave up: they are hidden at the next look (Explorer was busy
+    /// showing them for another dock's restore).
+    pub hide_after_wait: Vec<isize>,
+    queued_after_wait: Vec<Target>,
     /// What the dock was last told its band is (`None`: it was not told, or it was given back).
     pub dock_edge: Option<[i32; 4]>,
     /// How many `dock_edge_ready` looks answer "not yet" after the dock was told, before it has let go.
@@ -70,6 +77,9 @@ pub struct FakeWorld {
     /// the tray host): the band stays in the work area.
     pub explorer_keeps_band: bool,
     dock_looks: u32,
+    /// Explorer's taskbar hides itself (its auto-hide is on): it reserves no strip, and a band registered with Explorer is kept by
+    /// Explorer.
+    pub autohides: bool,
     /// The band (thickness) the dock has registered with Explorer now: it is part of the primary monitor's work area.
     pub dock_band: Option<i32>,
     /// The band the dock registers again when it is given the edge back.
@@ -99,6 +109,8 @@ impl FakeWorld {
             desktop,
             now: 1_000_000,
             explorer_shell: true,
+            fullscreen_active: false,
+            fullscreen_on: vec![],
             list_fails: false,
             hide_fails: vec![],
             show_fails: vec![],
@@ -107,12 +119,15 @@ impl FakeWorld {
             queued_shows: vec![],
             hide_lost: vec![],
             hide_late: vec![],
+            hide_after_wait: vec![],
+            queued_after_wait: vec![],
             queued_hides: vec![],
             dock_edge: None,
             dock_release_after: 0,
             dock_stuck: false,
             explorer_keeps_band: false,
             dock_looks: 0,
+            autohides: false,
             dock_band: None,
             dock_wants_band: None,
             monitors: vec![],
@@ -154,6 +169,24 @@ impl FakeWorld {
 }
 
 impl HideWorld for FakeWorld {
+    fn any_fullscreen(&mut self) -> bool { self.fullscreen_active }
+
+    fn fullscreen_rects(&mut self) -> Vec<[i32; 4]> {
+        if !self.fullscreen_active {
+            return Vec::new();
+        }
+        self.monitors.iter().filter(|m| self.fullscreen_on.is_empty() || self.fullscreen_on.contains(&m.id)).map(|m| m.rect).collect()
+    }
+
+    fn explorer_keeps_bands(&mut self) -> bool {
+        self.autohides
+    }
+
+    fn dock_other_bands(&mut self, bands: &[(String, i32)]) {
+        let list: Vec<String> = bands.iter().map(|(id, t)| format!("{id}={t}")).collect();
+        self.calls.push(format!("dock.others:{}", list.join(",")));
+    }
+
     fn now_ms(&mut self) -> u64 {
         self.now
     }
@@ -165,6 +198,9 @@ impl HideWorld for FakeWorld {
     }
     fn list_taskbars(&mut self) -> Result<Vec<LiveWindow>, String> {
         self.calls.push("list".into());
+        for t in std::mem::take(&mut self.queued_after_wait) {
+            let _ = set_visible(&self.desktop, &t, false);
+        }
         if self.list_fails { Err("cannot list".into()) } else { Ok(self.desktop.borrow().clone()) }
     }
     fn hide(&mut self, t: &Target) -> Result<(), String> {
@@ -174,6 +210,10 @@ impl HideWorld for FakeWorld {
         }
         // Like the real, queued call: `Ok` says "asked", the window changes later or never.
         if self.hide_lost.contains(&t.handle) {
+            return Ok(());
+        }
+        if self.hide_after_wait.contains(&t.handle) {
+            self.queued_after_wait.push(t.clone());
             return Ok(());
         }
         if self.hide_late.contains(&t.handle) {

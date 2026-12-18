@@ -190,6 +190,7 @@ fn match_tag(tag: &str) -> Lang {
 }
 
 /// The Windows UI language's best translation (English when there is none).
+#[cfg(windows)]
 fn system_lang() -> Lang {
     use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
     let mut buf = [0u16; 85];
@@ -198,6 +199,19 @@ fn system_lang() -> Lang {
         return Lang::En;
     }
     match_tag(&String::from_utf16_lossy(&buf[..n as usize - 1]))
+}
+
+#[cfg(not(windows))]
+fn system_lang() -> Lang {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            let tag = val.split('.').next().unwrap_or("").split('@').next().unwrap_or("").replace('_', "-");
+            if !tag.is_empty() && !tag.eq_ignore_ascii_case("C") && !tag.eq_ignore_ascii_case("POSIX") {
+                return match_tag(&tag);
+            }
+        }
+    }
+    Lang::En
 }
 
 // 0 = Tr, 1 = En, 2 + i = LOCALES[i] (resolved; never System).
@@ -215,6 +229,10 @@ thread_local! {
 
 /// Sets the UI language (resolving `System`) and the number-format words in rf-core.
 pub fn set(lang: Lang) {
+    // the shared crates' own texts (errors of file operations and archives) go through the same translations (issue 1225)
+    rf_core::tr::set_translator(t);
+    rf_win::tr::set_translator(t);
+    rf_archive::tr::set_translator(t);
     let l = lang.resolve();
     let code = match l {
         Lang::Tr | Lang::System => 0,

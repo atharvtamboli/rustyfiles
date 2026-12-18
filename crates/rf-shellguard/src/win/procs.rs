@@ -14,7 +14,7 @@ use windows::Win32::System::Threading::{
     CreateEventW, INFINITE, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
     WaitForMultipleObjects, WaitForSingleObject,
 };
-use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetShellWindow, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible};
+use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetShellWindow, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible, SW_HIDE, ShowWindowAsync};
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
 use super::wide;
@@ -117,6 +117,155 @@ fn end_process_running(pid: u32, image: &Path) -> bool {
         }
         let _ = CloseHandle(h);
         ours
+    }
+}
+
+/// The file name of the program that owns `GetShellWindow()`, visible or not; `None` when there is no shell window.
+fn shell_window_program() -> Option<String> {
+    // SAFETY: plain queries.
+    unsafe {
+        let hwnd = GetShellWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (pid != 0).then(|| image_name(pid)).flatten()
+    }
+}
+
+/// Where Explorer, and ShellAppRuntime with it, notes that this session's start-up programs have run (a volatile key).
+pub fn startup_marker_path(session: u32) -> String {
+    format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{session}\RunStuffHasBeenRun")
+}
+
+/// Marks this session's start-up programs as run, before [`start_shell_app_runtime`]. True when the key is there.
+///
+/// WHY: ShellAppRuntime, started for the Store apps, also runs the Run keys of the session when this mark is missing, as Explorer
+/// does, and it does not read Task Manager's Startup apps switches (`StartupApproved`): programs switched off there started at
+/// every sign-in in shell mode (Discord, 2026-12-13; on the user's PC two disabled HKLM Run entries came up with
+/// ShellAppRuntime as their parent). The host's own start-up run (`rf_win::startup`) starts them, the switches honoured. The key
+/// is volatile: it goes with the session, as Explorer's own does.
+pub fn mark_startup_run() -> bool {
+    use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_VOLATILE, RegCloseKey, RegCreateKeyExW};
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let mut session = 0u32;
+    // SAFETY: plain queries and a key handle closed below.
+    unsafe {
+        if ProcessIdToSessionId(std::process::id(), &mut session).is_err() {
+            return false;
+        }
+        let path = wide(&startup_marker_path(session));
+        let mut key = HKEY::default();
+        if RegCreateKeyExW(HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), None, PCWSTR::null(), REG_OPTION_VOLATILE, KEY_WRITE, None, &mut key, None).is_err() {
+            return false;
+        }
+        let _ = RegCloseKey(key);
+    }
+    true
+}
+
+/// Starts Windows' `ShellAppRuntime.exe`, the host Store apps need to finish starting, which Explorer starts at sign-in.
+///
+/// WHY (issue 771): with rustyfiles as the shell, Settings, the Store and Calculator came up as white splash screens (TWinUI
+/// `0x80040900`): their process starts in its AppContainer, but the activation is finished by the shell side that ShellAppRuntime
+/// provides. It must come BEFORE the host: started after it, the frames stayed on the splash screen. `Ok(false)`: not needed
+/// (Explorer or ShellAppRuntime already own the shell window) or not there (Windows 10, older builds). It waits at most 5 s for
+/// the shell window, so a broken component never holds the sign-in up.
+pub fn start_shell_app_runtime() -> Result<bool, String> {
+    if shell_window_program().is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe") || n.eq_ignore_ascii_case("ShellAppRuntime.exe")) {
+        return Ok(false);
+    }
+    let root = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let path = root.join("System32").join("ShellAppRuntime.exe");
+    if !path.is_file() {
+        return Ok(false);
+    }
+    Command::new(&path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if shell_window_program().is_some_and(|n| n.eq_ignore_ascii_case("ShellAppRuntime.exe")) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(true)
+}
+
+/// The colour of the session's bare desktop, for this session only: the wallpaper's colour the shell kept (`desktop-colour.txt` in
+/// `dir`, see rf-win's `desktop_colour`), else black. True when Windows took it.
+///
+/// WHY (the user's PC, 2026-12-11): at sign-in the screen flashed pink twice before rustyfiles' desktop came up. Whatever shows
+/// before it is painted with Control Panel's solid "Background" colour: Windows' bare desktop, and ShellAppRuntime's desktop window
+/// in the moment before it is hidden. That colour was 195 0 82 on that PC, a value Explorer covers with the wallpaper at once, so
+/// the user had never seen it. `SetSysColors` changes the colour for the running session only and writes nothing to the registry
+/// (Windows reads the user's own value again at the next sign-in). Called before anything else starts.
+pub fn darken_desktop_colour(dir: &Path) -> bool {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::Graphics::Gdi::{COLOR_BACKGROUND, SetSysColors};
+    let kept = std::fs::read_to_string(dir.join("desktop-colour.txt")).ok().and_then(|s| {
+        let v: Vec<u32> = s.split_whitespace().filter_map(|p| p.parse::<u8>().ok().map(u32::from)).collect();
+        (v.len() == 3).then(|| v[0] | v[1] << 8 | v[2] << 16)
+    });
+    let index = [COLOR_BACKGROUND.0];
+    let colour = [COLORREF(kept.unwrap_or(0))];
+    // SAFETY: one element in each array, as the count says.
+    unsafe { SetSysColors(1, index.as_ptr(), colour.as_ptr()) }.is_ok()
+}
+
+/// Hides the desktop window (`Progman`) of the `ShellAppRuntime.exe` that owns the shell window, if it is shown. True when it hid it.
+///
+/// WHY (the user's PC, 2026-12-11): that window covers every monitor and draws no wallpaper, only Control Panel's solid "Background"
+/// colour (195 0 82 there): the screen was that pink from the sign-in until the host's desktop windows were up, and the pixel row the
+/// desktop windows leave out stayed pink along every bottom edge. Hidden, the bare background is under them (dark grey). Store apps
+/// still finish starting (tried live: Calculator opened anew and Settings came up with the window hidden); the window keeps being the
+/// shell window, so nothing that asks `GetShellWindow()` changes. Only a VISIBLE window of ShellAppRuntime's is touched, never
+/// Explorer's; `ShowWindowAsync` so a busy ShellAppRuntime cannot hold the guard.
+pub fn hide_shell_app_runtime_desktop() -> bool {
+    // SAFETY: plain queries, and an asynchronous hide of that one window.
+    unsafe {
+        let hwnd = GetShellWindow();
+        if hwnd.0.is_null() || !IsWindowVisible(hwnd).as_bool() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || !image_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("ShellAppRuntime.exe")) {
+            return false;
+        }
+        ShowWindowAsync(hwnd, SW_HIDE).as_bool()
+    }
+}
+
+/// Ends the `ShellAppRuntime.exe` that owns the shell window, if one does. Explorer does not take the desktop over while it runs:
+/// a fall-back to Explorer then started a process that ended at once, and the session stayed on a black desktop (issue 812: the
+/// guard had started ShellAppRuntime at sign-in, and the host could not start). Explorer starts its own one. Returns whether one
+/// was ended.
+pub fn end_shell_app_runtime() -> bool {
+    // SAFETY: the shell window's process is looked up, opened for ending only, ended and the handle closed.
+    unsafe {
+        let hwnd = GetShellWindow();
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || !image_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("ShellAppRuntime.exe")) {
+            return false;
+        }
+        let Ok(h) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) else { return false };
+        let ended = TerminateProcess(h, 1).is_ok();
+        if ended {
+            // (the shell window goes with the process: Explorer started right after must not find it still there)
+            let _ = WaitForSingleObject(h, 2000);
+        }
+        let _ = CloseHandle(h);
+        ended
     }
 }
 
@@ -311,6 +460,11 @@ impl Processes for RealProcesses {
         if self.explorer_child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
             return Ok(());
         }
+        // the Store apps' host the guard started at sign-in holds the shell window, and Explorer would not take the desktop over
+        // (issue 812); not for a stand-in, whose runs know nothing of it
+        if self.explorer_stand_in.is_none() && end_shell_app_runtime() {
+            eprintln!("rustyfiles-shellguard: ended ShellAppRuntime, which held the shell window, so Explorer can take the desktop");
+        }
         let mut cmd = Command::new(&path);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         if self.no_window {
@@ -346,5 +500,19 @@ impl Processes for RealProcesses {
 impl Drop for RealProcesses {
     fn drop(&mut self) {
         self.close_ready();
+    }
+}
+
+#[cfg(test)]
+mod startup_mark_tests {
+    #[test]
+    fn the_mark_is_explorers_key_for_the_session_and_it_is_there_afterwards() {
+        assert_eq!(super::startup_marker_path(4), r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\4\RunStuffHasBeenRun");
+        // (a signed-in session has it already, from Explorer or ShellAppRuntime: setting it again changes nothing)
+        assert!(super::mark_startup_run());
+        let mut session = 0u32;
+        unsafe { windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut session) }.unwrap();
+        let out = std::process::Command::new("reg").args(["query", &format!(r"HKCU\{}", super::startup_marker_path(session))]).output().unwrap();
+        assert!(out.status.success());
     }
 }

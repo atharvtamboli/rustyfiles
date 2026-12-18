@@ -1,8 +1,11 @@
 //! The shell host's opt-in keyboard layer (shell plan increment B7; design in `docs/design/shell-keys.md`).
 //!
 //! Two settings, both OFF by default: `shell_win_key` (a tap of the Windows key alone opens OUR Start panel instead of Windows')
-//! and `shell_own_switcher` (Alt+Tab opens OUR switcher). Beside Explorer both need a low-level keyboard hook, and there is ONE:
-//! `switcher::hook::LowLevelHook`, started by [`KeyService`] only inside the shell host and only while at least one setting is on.
+//! and `shell_own_switcher` (Alt+Tab opens OUR switcher). Beside Explorer both need a low-level keyboard hook, and there is ONE that
+//! answers for them: `switcher::hook::LowLevelHook`, started by [`KeyService`] only inside the shell host and only while at least one
+//! setting is on. Beside it a second, MINIMAL hook of the same kind - the canary, `switcher::hook::CanaryHook` - counts the events it
+//! is called for and touches nothing, so a dropped hook is found from ordinary keystrokes instead of a held one (issue 925, see
+//! `service.rs`).
 //!
 //! | file | what | rules it obeys |
 //! |---|---|---|
@@ -28,9 +31,9 @@ pub mod shared;
 pub use layer::KeyLayer;
 pub use machine::{Combo, WinMachine, WinOutcome};
 pub use mask::{MASK_VK, MaskSender, SendInputMask};
-pub use queue::Posted;
+pub use queue::{ClipKey, Posted};
 pub use service::{Beat, Deliver, KeyProbe, KeyService, SystemProbe, Why};
-pub use shared::{Clock, HEARTBEAT_EVERY_MS, STALE_AFTER_MS, Shared, Tracked};
+pub use shared::{CLIP_LEASE_MS, Clock, HEARTBEAT_EVERY_MS, STALE_AFTER_MS, Shared, Tracked};
 
 #[cfg(test)]
 mod scans {

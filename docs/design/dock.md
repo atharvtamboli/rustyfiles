@@ -167,6 +167,44 @@ it, and a look every 2 seconds catches the taskbar's hide taking force.
 
 Not run here: more than one monitor, a scale other than 100%.
 
+## A right click between the islands (setting "Adalar arasındaki boşlukta Dock menüsü" / Dock menu in the gap between islands)
+
+Off by default (`dock_gap_menu`). On: a right click in the room between two neighbouring islands opens the Dock's menu, the one of the
+empty glass (`island_menu`, `Spot::Glass`), above the click. Off: that click goes to what is behind the Dock, as before, which on the
+bare desktop is the desktop's menu, a few pixels from the glass where the same click opens the Dock's.
+
+Each island is a window of its own, clipped to its glass, so the room between two of them is nobody's. With the setting on each gap
+is a window of its own, of the corners' kind: topmost, never activated, a tool window, layered with alpha 1. Along the edge it is the
+room between the two glasses; across it, only what BOTH neighbours cover (`gaps::between`): beside the tall middle island it is as
+high as the low side island, and beside a tall side island of a thin dock it is as low as that island is drawn at the moment, so it
+never lies on the window above. It stands behind the islands in the z order, like the backdrop strip, because the middle island's
+glass and icons widen into this room under the pointer. There is none while the dock is hidden (a full-screen program, auto-hide) or
+its islands are sliding.
+
+THE STRIP UNDER THE DOCK. The glass ends 4 px short of the edge the dock stands at ("Windows, margins and the pointer"), and a
+pointer pushed to the screen's edge without aiming lands in that room: a right click there opened the desktop's menu too, right
+under an island. So the setting has one more window of the same kind per dock (`gaps::under`): along the edge from the first
+island's glass to the last one's, across it from where the glass ends to the edge of the area the islands were placed in. That is
+the monitor's edge while the dock has hidden Windows' taskbar, and the taskbar's top while the taskbar is there, so the strip never
+lies on the taskbar. It stops at the outer islands: the 12 px beside them and the screen's corners (Start, Show desktop) are as
+before. A right click in the strip under an icon opens the Dock's menu, not the icon's.
+
+A DRAG GOES THROUGH. A file dragged over a gap or the strip lands on what is behind it, as with the setting off: the desktop when
+nothing else is there. A drag finds its target by the window under the pointer and these windows are no drop targets, so while a
+mouse button is held that did not go down on one of them they let the pointer through (`WS_EX_TRANSPARENT`, which a layered window
+passes on to other programs' windows) and take it again when the button is up. A button that goes down ON one of them changes
+nothing until it is up, so the right click's release still arrives there. The buttons are looked at every 50 ms while the setting
+is on (`gaps::follow_buttons`; the state is `gaps::hold_next`, tested): the program that drags has the mouse to itself, so no
+window of the dock hears of a drag. A look can fall between a press on a gap and the message that tells the gap of it; with the
+pointer in a gap the first look therefore only waits for the next one.
+
+THE COST, and why it is a setting: a window takes every button, not the right one alone. While it is on, a left click and the wheel
+in a gap or in the strip do not reach the window or the desktop behind it. (Not a mouse hook, which would see every click on the PC and
+could let the other buttons through.)
+
+`rf_win::dock::gaps` has the rectangles (tested) and the windows; `dock/gaps.rs` starts and stops them with the setting and asks for
+them again when the dock's layout, its visibility or a side island's height changes. Nothing runs while the setting is off.
+
 ## The glass
 
 HyperGlass is behind each island: the same engine and the same look as the main window (the four Settings sliders reach the dock:
@@ -920,6 +958,10 @@ the view: `rf-app/src/dock/start_drag.rs` (a child of `start.rs`); the island's 
 
 ## The control centre
 
+When the right island grows into the control centre, the cards use the width of the expanded panel.
+The top tiles share a row. The media controls, volume, brightness and mixer use the space between the same side margins.
+The sliders use their rendered bounds for pointer input at the monitor's scale.
+
 The network and volume glyphs of the right island open our own panel instead of Windows' quick settings. It is the same machinery as
 the Start panel (`panel.rs`: one slot per panel, placed 8 px above the island's visible glass, lined up with its right edge, one panel
 open at a time), about 360 logical px wide and as tall as what it shows, on HyperGlass (`glass_watch::PopupGlass`, a plain fill until
@@ -1425,6 +1467,9 @@ dock floats over Explorer's).
   an icon shows nothing.
 * **Simge sağ tık menüsü** / Right-click menu on icons. On by default (`dock_app_menu`). Off: a right click on an icon does nothing, as
   before.
+* **Adalar arasındaki boşlukta Dock menüsü** / Dock menu in the gap between islands. Off by default (`dock_gap_menu`). On: a right
+  click between two islands, or between the dock and the edge it stands at, opens the Dock's menu instead of the desktop's (see "A
+  right click between the islands").
 * **Pencere büyütüldüğünde dock'u incelt** / Make the dock thin when a window is maximized. On by default (`dock_thin_when_maximized`).
   Off: the dock of before, and nothing of the feature runs. What it does: "The thin dock" above.
 * **Başlat'ta önerilenler** / Recommended in Start. On by default (`dock_start_recommended`). The Start panel's "Önerilenler" section
@@ -1470,7 +1515,7 @@ The dock process is told to read the settings file again when any of these chang
   setting on Auto the dock is kept on the graphics card (`settings::renderer_mode`), so a busy card cannot make it build a software
   device; a user who chose the software renderer keeps it. The glass shaders are compiled when rustyfiles is built (`rf-win/build.rs`),
   not at the dock's start.
-* What the glass engine costs (`crates/rf-win/src/glass`, shared with the main window and the popups; measured windowless with
+* What the glass engine costs (`crates/rf-glass` (once `crates/rf-win/src/glass`), shared with the main window and the popups; measured windowless with
   `examples/glass_session_cost.rs`, `glass_cover_probe.rs`, `glass_capture_check.rs`):
   * Every D3D11 device of a process has a thread of the graphics driver (`nvwgf2umx.dll` here) that wakes about 100 times a second
     from the moment the device exists, with no capture and no frame: the engine's device and GPUI's device each have one. It is the

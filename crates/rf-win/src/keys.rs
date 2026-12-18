@@ -4,6 +4,12 @@
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW, ToUnicode, VK_SHIFT};
 
+/// Whether the left mouse button is down right now (the button itself, not what a message says).
+pub fn left_button_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    (unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000) != 0
+}
+
 /// Character the current keyboard layout produces for `vk` with Shift held, if printable.
 pub fn shifted_char(vk: u16) -> Option<String> {
     let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
@@ -27,8 +33,9 @@ pub fn shifted_char(vk: u16) -> Option<String> {
 mod tests {
     #[test]
     fn digits_have_shifted_chars() {
-        // every common layout puts a printable symbol on Shift+2
+        // every common layout puts a printable character on Shift+2: a symbol on US and Turkish Q ("@", "'"), the digit itself on
+        // French AZERTY, where the digits are the shifted characters (issue 1202: the test asked for "not 2" and failed there)
         let c = super::shifted_char(0x32).expect("shift+2");
-        assert!(!c.is_empty() && c != "2", "{c:?}");
+        assert_eq!(c.chars().count(), 1, "{c:?}");
     }
 }

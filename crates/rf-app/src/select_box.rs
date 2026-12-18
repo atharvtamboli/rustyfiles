@@ -17,6 +17,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::glass_watch::{self, PopupGlass};
+#[cfg(target_os = "linux")]
+use crate::gpui_platform_windows;
 use crate::liquid::{self, Glide};
 use crate::t;
 use crate::theme::{self, Palette};
@@ -25,18 +27,45 @@ use crate::theme::{self, Palette};
 pub const SEARCH_FROM: usize = 10;
 const SEARCH_H: f32 = 40.;
 const LIST_MAX: f32 = 320.;
+
+/// The tick of the list's chosen option: 16 px at the usual text size, growing and shrinking with the text (Settings › Appearance ›
+/// "Text size").
+fn icon_px() -> f32 {
+    (16. * crate::settings::text_scale()).round()
+}
+
+/// The search box's band, which grows with its text (Settings › Appearance › "Text size").
+fn search_h() -> f32 {
+    (SEARCH_H * crate::settings::text_scale()).round()
+}
 const EDGE: f32 = 8.;
 const PAGE: usize = 8;
 
 pub struct Choice {
     pub label: SharedString,
     pub selected: bool,
+    pub disabled: bool,
+    /// A row that stands out from the others (the built-in font among the installed ones): its label is written in this
+    /// typeface, in the accent colour, with a small "Built in" mark after it.
+    pub featured: Option<SharedString>,
     pub run: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
 impl Choice {
     pub fn new(label: impl Into<SharedString>, selected: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { label: label.into(), selected, run: Rc::new(run) }
+        Self { label: label.into(), selected, disabled: false, featured: None, run: Rc::new(run) }
+    }
+
+    /// Makes the row stand out: its label in the typeface `face`, accent coloured, with the "Built in" mark.
+    pub fn featured(mut self, face: impl Into<SharedString>) -> Self {
+        self.featured = Some(face.into());
+        self
+    }
+
+    /// Marks this choice as unavailable (dimmed, unclickable, skipped by keyboard navigation).
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 }
 
@@ -146,6 +175,43 @@ fn filter(labels: &[SharedString], query: &str) -> Vec<usize> {
     starts
 }
 
+fn first_enabled_index(shown: &[usize], choices: &[Choice]) -> usize {
+    shown.iter().position(|&ix| !choices[ix].disabled).unwrap_or(0)
+}
+
+fn initial_hl(shown: &[usize], choices: &[Choice]) -> usize {
+    shown.iter().position(|&ix| choices[ix].selected && !choices[ix].disabled).unwrap_or_else(|| first_enabled_index(shown, choices))
+}
+
+fn next_enabled(shown: &[usize], choices: &[Choice], from: usize, dir: isize) -> Option<usize> {
+    let n = shown.len();
+    if n == 0 || dir == 0 {
+        return None;
+    }
+    let step = if dir > 0 { 1 } else { n - 1 };
+    let mut pos = from.min(n - 1);
+    for _ in 0..n {
+        pos = (pos + step) % n;
+        if !choices[shown[pos]].disabled {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+fn nearest_enabled(shown: &[usize], choices: &[Choice], target: usize, forward: bool) -> Option<usize> {
+    let n = shown.len();
+    if n == 0 {
+        return None;
+    }
+    let target = target.min(n - 1);
+    if forward {
+        (target..n).chain((0..target).rev()).find(|&pos| !choices[shown[pos]].disabled)
+    } else {
+        (0..=target).rev().chain((target + 1)..n).find(|&pos| !choices[shown[pos]].disabled)
+    }
+}
+
 fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: &mut Window, cx: &mut App) {
     if choices.is_empty() {
         return;
@@ -154,15 +220,17 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
     let search = choices.len() > SEARCH_FROM;
     let material = cx.global::<crate::settings::Settings>().menu_material;
     let auto_liquid = crate::glass::liquid(crate::look::window::hwnd_of(window));
-    let (liquid, background) = material.resolve(auto_liquid, false, crate::settings::materials_available());
+    let (liquid, background) = material.resolve(auto_liquid, false, crate::settings::materials_available(), crate::settings::glass_available());
     let m = liquid::metrics(liquid);
     // wide enough for the longest label (estimated: the popup is sized before it is drawn); the leading tick column adds its width
     let longest = choices.iter().map(|c| c.label.chars().count()).max().unwrap_or(0) as f32;
     let column = liquid::has_tick_column(liquid, choices.iter().any(|c| c.selected));
     let fw = f32::from(field.size.width);
-    let w = (longest * 7.4 + 64. + if column { liquid::TICK_COL } else { 0. }).clamp(fw.max(180.), fw.max(440.));
+    // (the text, and so the letters' width, follows Settings › Appearance › "Text size")
+    let scale = crate::settings::text_scale();
+    let w = ((longest * 7.4 + 64.) * scale + if column { liquid::TICK_COL } else { 0. }).clamp(fw.max(180.), fw.max(440. * scale));
     let list_h = (choices.len() as f32 * m.row_h).min(LIST_MAX);
-    let h = list_h + 2. * m.pad_y + if search { SEARCH_H } else { 0. };
+    let h = list_h + 2. * m.pad_y + if search { search_h() } else { 0. };
 
     let win = window.bounds();
     let area = window.display(cx).map(|d| d.bounds()).unwrap_or(win);
@@ -195,7 +263,7 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
         ..Default::default()
     };
     let opaque = matches!(background, WindowBackgroundAppearance::Opaque);
-    let opened = cx.open_window(opts, move |w, cx| {
+    let opened = cx.open_window_sync(opts, move |w, cx| {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         if let Ok(h) = w.window_handle() {
             if let RawWindowHandle::Win32(h) = h.as_raw() {
@@ -208,7 +276,7 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
     match opened {
         Ok(h) => {
             // the app window keeps its active look while the popup has the keyboard
-            gpui_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
+            gpui_platform_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
             cx.default_global::<Host>().open = Some(h.into());
         }
         Err(e) => log::warn!("select popup: {e:#}"),
@@ -218,7 +286,7 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
 /// Closes the open popup (if any), after the current update.
 fn close_open(cx: &mut App) {
     let Some(w) = cx.default_global::<Host>().open.take() else { return };
-    gpui_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
+    gpui_platform_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
     cx.defer(move |cx| {
         let _ = w.update(cx, |_, window, _| window.remove_window());
     });
@@ -251,12 +319,26 @@ impl SelectView {
     #[allow(clippy::too_many_arguments)]
     fn new(key: SharedString, choices: Vec<Choice>, search: bool, main: AnyWindowHandle, liquid: Option<bool>, opaque: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let labels: Vec<SharedString> = choices.iter().map(|c| c.label.clone()).collect();
-        let hl = choices.iter().position(|c| c.selected).unwrap_or(0);
+        let shown: Vec<usize> = (0..choices.len()).collect();
+        let hl = initial_hl(&shown, &choices);
         let focus = cx.focus_handle();
-        let mut subs = vec![cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if !window.is_window_active() {
-                this.dismiss(cx);
+        // Settings › Appearance › "Text size": a window of its own does not get the main window's base size, which its texts are given in
+        window.set_rem_size(px(crate::settings::text_rem()));
+        // (not while a screenshot is being taken: see `fluent_menu::observe_lost`)
+        let mut subs = vec![crate::fluent_menu::observe_lost(window, cx, |this: &mut Self, window, cx| {
+            let wid = window.window_handle().window_id();
+            if crate::fluent_menu::is_open_for(wid, cx) {
+                let weak = cx.entity().downgrade();
+                crate::fluent_menu::on_dismiss_for(
+                    wid,
+                    move |cx| {
+                        let _ = weak.update(cx, |this, cx| this.dismiss(cx));
+                    },
+                    cx,
+                );
+                return;
             }
+            this.dismiss(cx);
         })];
         let search = search.then(|| {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Ara")));
@@ -264,11 +346,11 @@ impl SelectView {
                 if let InputEvent::Change = ev {
                     let q = input.read(cx).value().to_string();
                     this.shown = filter(&this.labels, &q);
-                    this.hl = 0;
-                    this.scroll.scroll_to_item(this.item_ix(0));
-                    // the list changed under the capsule: it appears at the first row, it does not glide there
+                    this.hl = first_enabled_index(&this.shown, &this.choices);
+                    this.scroll.scroll_to_item(this.item_ix(this.hl));
+                    // the list changed under the capsule: it appears at the first enabled row, it does not glide there
                     let m = liquid::metrics(this.liquid);
-                    this.glide.jump(liquid::highlight_top(0., &m));
+                    this.glide.jump(liquid::highlight_top(this.hl as f32 * m.row_h, &m));
                     cx.notify();
                 }
             }));
@@ -280,8 +362,9 @@ impl SelectView {
         }
         let scroll = ScrollHandle::new();
         let is_liquid = liquid.is_some();
+        let has_capsule = is_liquid && shown.get(hl).is_some_and(|&ix| !choices[ix].disabled);
         // (the highlight capsule is the list's first child in the liquid look: the rows come one place later)
-        scroll.scroll_to_item(hl + usize::from(is_liquid));
+        scroll.scroll_to_item(hl + usize::from(has_capsule));
         let m = liquid::metrics(is_liquid);
         let glide = Glide::at(liquid::highlight_top(hl as f32 * m.row_h, &m));
         // the glass of the popup: attached to its window, which is marked as a liquid one so its controls look the part
@@ -289,7 +372,7 @@ impl SelectView {
         let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
         Self {
             key,
-            shown: (0..choices.len()).collect(),
+            shown,
             choices: Rc::new(choices),
             labels,
             hl,
@@ -307,9 +390,13 @@ impl SelectView {
         }
     }
 
+    fn has_capsule(&self) -> bool {
+        self.liquid && self.shown.get(self.hl).is_some_and(|&ix| !self.choices[ix].disabled)
+    }
+
     /// The scroll handle's index of the list's child for the row at `pos` (the highlight capsule is the first child in the liquid look).
     fn item_ix(&self, pos: usize) -> usize {
-        pos + usize::from(self.liquid)
+        pos + usize::from(self.has_capsule())
     }
 
     /// Closes without choosing (Esc, a click elsewhere).
@@ -324,6 +411,9 @@ impl SelectView {
 
     fn pick(&mut self, pos: usize, cx: &mut Context<Self>) {
         let Some(&ix) = self.shown.get(pos) else { return };
+        if self.choices[ix].disabled {
+            return;
+        }
         let run = self.choices[ix].run.clone();
         let main = self.main;
         self.dismiss(cx);
@@ -361,13 +451,37 @@ impl SelectView {
         match ev.keystroke.key.as_str() {
             "escape" => self.dismiss(cx),
             "enter" => self.pick(self.hl, cx),
-            "down" => self.move_hl(if self.hl + 1 < n { self.hl + 1 } else { 0 }, cx),
-            "up" => self.move_hl(if self.hl > 0 { self.hl - 1 } else { n.saturating_sub(1) }, cx),
-            "pagedown" => self.move_hl(self.hl + PAGE, cx),
-            "pageup" => self.move_hl(self.hl.saturating_sub(PAGE), cx),
+            "down" => {
+                if let Some(to) = next_enabled(&self.shown, &self.choices, self.hl, 1) {
+                    self.move_hl(to, cx);
+                }
+            }
+            "up" => {
+                if let Some(to) = next_enabled(&self.shown, &self.choices, self.hl, -1) {
+                    self.move_hl(to, cx);
+                }
+            }
+            "pagedown" => {
+                if let Some(to) = nearest_enabled(&self.shown, &self.choices, self.hl.saturating_add(PAGE), true) {
+                    self.move_hl(to, cx);
+                }
+            }
+            "pageup" => {
+                if let Some(to) = nearest_enabled(&self.shown, &self.choices, self.hl.saturating_sub(PAGE), false) {
+                    self.move_hl(to, cx);
+                }
+            }
             // with a search box, Home/End move in the text
-            "home" if self.search.is_none() => self.move_hl(0, cx),
-            "end" if self.search.is_none() => self.move_hl(n.saturating_sub(1), cx),
+            "home" if self.search.is_none() => {
+                if let Some(to) = nearest_enabled(&self.shown, &self.choices, 0, true) {
+                    self.move_hl(to, cx);
+                }
+            }
+            "end" if self.search.is_none() => {
+                if let Some(to) = nearest_enabled(&self.shown, &self.choices, n.saturating_sub(1), false) {
+                    self.move_hl(to, cx);
+                }
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -384,7 +498,7 @@ impl Render for SelectView {
             list = list.child(div().h(px(m.row_h)).flex().items_center().justify_center().text_sm().text_color(p.text_secondary).child(t!("Eşleşen öğe yok")));
         }
         let column = liquid::has_tick_column(liquid, self.choices.iter().any(|c| c.selected));
-        if liquid && !self.shown.is_empty() {
+        if self.has_capsule() {
             // One capsule for the highlight (the first child: behind the rows, and before them for the scroll handle's indices). It
             // glides to the row the pointer or the keyboard is on over about 120 ms; a frame is asked for only while it moves.
             let (now, animate) = (Instant::now(), crate::settings::animations());
@@ -397,6 +511,7 @@ impl Render for SelectView {
         }
         for (pos, &ix) in self.shown.iter().enumerate() {
             let c = &self.choices[ix];
+            let disabled = c.disabled;
             let row = h_flex()
                 .id(("opt", ix))
                 .flex_shrink_0()
@@ -404,27 +519,64 @@ impl Render for SelectView {
                 .gap_2()
                 .items_center()
                 .text_sm()
-                .on_hover(cx.listener(move |this, on: &bool, _, cx| {
-                    if *on && this.hl != pos {
-                        this.hl = pos;
-                        cx.notify();
-                    }
-                }))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(pos, cx)));
-            let label = div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(c.label.clone());
+                .when(!disabled, |d| {
+                    d.on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                        if *on && this.hl != pos {
+                            this.hl = pos;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(pos, cx)))
+                });
+            let label = div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .when(disabled, |d| d.text_color(p.text_tertiary))
+                .child(c.label.clone());
+            // a featured row: its own typeface, the accent colour, and a mark after the name
+            let label = match &c.featured {
+                Some(face) if !disabled => h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .items_center()
+                    .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(face.clone()).font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(c.label.clone()))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_1p5()
+                            .rounded_full()
+                            .bg(p.accent.opacity(0.14))
+                            .text_xs()
+                            .text_color(p.accent)
+                            .child(crate::t!("Yerleşik")),
+                    )
+                    .into_any_element(),
+                _ => label.into_any_element(),
+            };
             list = list.child(if liquid {
                 // the tick at the leading edge, the others make room for it; no fill of its own: the capsule behind is the highlight
-                row.px(px(12.)).children(liquid::tick_cell(liquid::tick_slot(column, c.selected), p.text)).child(label)
+                row.px_3()
+                    .children(liquid::tick_cell(liquid::tick_slot(column, c.selected), if disabled { p.text_tertiary } else { p.text }))
+                    .child(label)
             } else {
                 row.px_3()
                     .rounded(px(4.))
-                    .when(pos == self.hl, |d| d.bg(p.hover))
-                    .active(|s| s.bg(p.pressed))
+                    .when(!disabled && pos == self.hl, |d| d.bg(p.hover))
+                    .when(!disabled, |d| d.active(|s| s.bg(p.pressed)))
                     .child(label)
-                    .child(div().w(px(16.)).flex_shrink_0().when(c.selected, |d| d.child(Icon::new(L::Check).size(px(16.)).text_color(p.accent))))
+                    .child(
+                        div()
+                            .w(px(icon_px()))
+                            .flex_shrink_0()
+                            .when(c.selected, |d| d.child(Icon::new(L::Check).size(px(icon_px())).text_color(if disabled { p.text_tertiary } else { p.accent }))),
+                    )
             });
         }
-        // the panel: over glass a wash (or the plain fill until the glass runs); the Acrylic list has no fill of its own
+        // the panel: over glass a wash (or the plain fill until the glass runs); over the Acrylic the menus' dense fill (`popup_fill`)
         let fill = if self.opaque {
             Some(p.card_bg)
         } else {
@@ -435,15 +587,17 @@ impl Render for SelectView {
             .px(px(m.pad_x))
             .py(px(m.pad_y))
             .when_some(fill, |d, f| d.bg(f))
+            // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
+            .font_family(gpui_kit::component::theme::Theme::global(cx).font_family.clone())
             .text_color(p.text)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))
             .children(self.search.as_ref().map(|input| {
                 div()
                     .flex_shrink_0()
-                    .h(px(SEARCH_H - m.pad_y))
+                    .h(px(search_h() - m.pad_y))
                     .mb(px(m.pad_y))
-                    .child(crate::text_menu::input(input).prefix(Icon::new(L::Search).size(px(14.)).text_color(p.text_secondary)))
+                    .child(crate::text_menu::input(input).prefix(Icon::new(L::Search).size(px((14. * crate::settings::text_scale()).round())).text_color(p.text_secondary)))
             }))
             .child(list)
     }
@@ -451,7 +605,7 @@ impl Render for SelectView {
 
 #[cfg(test)]
 mod tests {
-    use super::{filter, fold};
+    use super::{Choice, filter, first_enabled_index, fold, initial_hl, nearest_enabled, next_enabled};
     use gpui_kit::SharedString;
 
     #[test]
@@ -465,5 +619,65 @@ mod tests {
         assert_eq!(filter(&labels, "p"), vec![3]);
         assert_eq!(filter(&labels, ""), vec![0, 1, 2, 3]);
         assert_eq!(filter(&labels, "e"), vec![0, 1, 2, 3]); // "English" starts, the rest contain
+    }
+
+    #[test]
+    fn disabled_choices_are_skipped_by_initial_highlight_and_navigation() {
+        let choice = |label: &'static str, selected: bool, disabled: bool| Choice::new(label, selected, |_, _| {}).disabled(disabled);
+        assert!(!Choice::new("Enabled", false, |_, _| {}).disabled);
+
+        let choices = vec![
+            choice("Off", false, true),
+            choice("MergeBar", false, false),
+            choice("Blur", true, false),
+            choice("Solid", false, false),
+        ];
+        let shown = vec![0, 1, 2, 3];
+
+        assert_eq!(first_enabled_index(&shown, &choices), 1);
+        assert_eq!(initial_hl(&shown, &choices), 2);
+
+        // Selected item that is disabled falls back to the first enabled item
+        let disabled_selected = vec![
+            choice("Off", true, true),
+            choice("MergeBar", false, false),
+            choice("Blur", false, false),
+            choice("Solid", false, false),
+        ];
+        assert_eq!(initial_hl(&shown, &disabled_selected), 1);
+
+        // Circular stepping wraps over the disabled first choice in both directions
+        assert_eq!(next_enabled(&shown, &choices, 1, 1), Some(2));
+        assert_eq!(next_enabled(&shown, &choices, 3, 1), Some(1));
+        assert_eq!(next_enabled(&shown, &choices, 1, -1), Some(3));
+        assert_eq!(next_enabled(&shown, &choices, 2, -1), Some(1));
+
+        // Home/End and PageUp/PageDown skip disabled edges and fall back to the opposite direction
+        assert_eq!(nearest_enabled(&shown, &choices, 0, true), Some(1));
+        assert_eq!(nearest_enabled(&shown, &choices, 3, false), Some(3));
+        let disabled_edges = vec![
+            choice("Off", false, true),
+            choice("MergeBar", false, false),
+            choice("Blur", false, false),
+            choice("Solid", false, true),
+        ];
+        assert_eq!(nearest_enabled(&shown, &disabled_edges, 0, true), Some(1));
+        assert_eq!(nearest_enabled(&shown, &disabled_edges, 0, false), Some(1));
+        assert_eq!(nearest_enabled(&shown, &disabled_edges, 3, false), Some(2));
+        assert_eq!(nearest_enabled(&shown, &disabled_edges, 9, true), Some(2));
+
+        // All-disabled and empty fallback
+        let all_disabled = vec![choice("Off", true, true), choice("Solid", false, true)];
+        let two = vec![0, 1];
+        assert_eq!(first_enabled_index(&two, &all_disabled), 0);
+        assert_eq!(initial_hl(&two, &all_disabled), 0);
+        assert_eq!(next_enabled(&two, &all_disabled, 0, 1), None);
+        assert_eq!(next_enabled(&two, &all_disabled, 0, -1), None);
+        assert_eq!(nearest_enabled(&two, &all_disabled, 0, true), None);
+        assert_eq!(nearest_enabled(&two, &all_disabled, 1, false), None);
+        assert_eq!(first_enabled_index(&[], &choices), 0);
+        assert_eq!(initial_hl(&[], &choices), 0);
+        assert_eq!(next_enabled(&[], &choices, 0, 1), None);
+        assert_eq!(nearest_enabled(&[], &choices, 0, true), None);
     }
 }

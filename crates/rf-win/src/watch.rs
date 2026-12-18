@@ -28,11 +28,25 @@ const MAX_NAMES: usize = 256;
 /// during a burst that never pauses (files renamed in the background without end) at least every
 /// `debounce` × 5, so the view never falls behind for long.
 pub fn watch_dir(dir: &Path, debounce: Duration, on_change: impl Fn() + Send + Sync + 'static) -> anyhow::Result<DirWatch> {
-    watch_dir_changes(dir, debounce, move |_| on_change())
+    watch_dir_mode(dir, RecursiveMode::NonRecursive, debounce, move |_| on_change())
+}
+
+/// Like [`watch_dir`], but watches subdirectories as well (e.g. Start Menu `Programs` folders: issue 2662).
+pub fn watch_dir_tree(dir: &Path, debounce: Duration, on_change: impl Fn() + Send + Sync + 'static) -> anyhow::Result<DirWatch> {
+    watch_dir_mode(dir, RecursiveMode::Recursive, debounce, move |_| on_change())
 }
 
 /// [`watch_dir`] telling what changed: the names, or that the folder must be listed again.
 pub fn watch_dir_changes(dir: &Path, debounce: Duration, on_change: impl Fn(Changes) + Send + Sync + 'static) -> anyhow::Result<DirWatch> {
+    watch_dir_mode(dir, RecursiveMode::NonRecursive, debounce, on_change)
+}
+
+fn watch_dir_mode(
+    dir: &Path,
+    mode: RecursiveMode,
+    debounce: Duration,
+    on_change: impl Fn(Changes) + Send + Sync + 'static,
+) -> anyhow::Result<DirWatch> {
     enum Ev {
         Paths(Vec<std::path::PathBuf>),
         Rescan,
@@ -67,7 +81,7 @@ pub fn watch_dir_changes(dir: &Path, debounce: Duration, on_change: impl Fn(Chan
     } else {
         dir.to_path_buf()
     };
-    w.watch(&target, RecursiveMode::NonRecursive)?;
+    w.watch(&target, mode)?;
     let on_change = Arc::new(on_change);
     let max_wait = debounce * 5;
     std::thread::Builder::new().name("rf-watch".into()).spawn(move || {
@@ -165,24 +179,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
-        let c2 = calls.clone();
+        let last_call = Arc::new(std::sync::Mutex::new(None::<Instant>));
+        let (c2, l2) = (calls.clone(), last_call.clone());
         let _w = watch_dir(&dir, Duration::from_millis(150), move || {
             c2.fetch_add(1, Ordering::Relaxed);
+            *l2.lock().unwrap() = Some(Instant::now());
         })
         .unwrap();
         // a change every 30 ms for 2 s: never 150 ms of quiet
         let start = Instant::now();
         let mut i = 0;
+        let mut last_write = start;
         while start.elapsed() < Duration::from_secs(2) {
             std::fs::write(dir.join(format!("f{}.txt", i % 50)), format!("{i}")).unwrap();
+            last_write = Instant::now();
             i += 1;
             std::thread::sleep(Duration::from_millis(30));
         }
         let during = calls.load(Ordering::Relaxed);
         assert!(during >= 2, "reported {during} times during a 2 s burst");
-        // and once more after it settles
+        // and the burst's last change is reported once it settles. (Not "one more report after the burst": the report that
+        // max_wait forces may fall in the burst's last 30 ms and already hold its last change; then no other comes.)
         std::thread::sleep(Duration::from_millis(400));
-        assert!(calls.load(Ordering::Relaxed) > during);
+        let last = last_call.lock().unwrap().expect("reported");
+        assert!(last > last_write, "the burst's last change was not reported");
         drop(_w);
         let _ = std::fs::remove_dir_all(&dir);
     }

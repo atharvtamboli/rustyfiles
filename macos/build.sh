@@ -57,7 +57,16 @@ fi
 cp "$ICNS" "$APP/Contents/Resources/AppIcon.icns"
 
 # The Lucide icons the interface draws (the set the Windows app uses, from gpui-kit-assets).
-LUCIDE="$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/gpui-kit-assets-0.9.0/assets/icons | head -1)"
+# That crate belongs to the Windows workspace, not rf-mac, so a Mac that never built the
+# workspace lacks it: cargo fetches it then (issue 760).
+lucide() { ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/gpui-kit-assets-0.9.0/assets/icons 2>/dev/null | head -1 || true; }
+LUCIDE="$(lucide)"
+if [ -z "$LUCIDE" ]; then
+    echo "fetching gpui-kit-assets (the icons) with cargo..."
+    cargo fetch --locked --manifest-path Cargo.toml --target "$(rustc -vV | sed -n 's/^host: //p')"
+    LUCIDE="$(lucide)"
+    [ -n "$LUCIDE" ] || { echo "gpui-kit-assets-0.9.0 is not in cargo's registry; run: cargo fetch" >&2; exit 1; }
+fi
 mkdir -p "$APP/Contents/Resources/icons"
 grep -v '^#' macos/icons.txt | while read -r name; do
     [ -n "$name" ] && cp "$LUCIDE/$name.svg" "$APP/Contents/Resources/icons/"
@@ -66,5 +75,7 @@ cp "$LUCIDE/../../LICENSE-LUCIDE" "$APP/Contents/Resources/icons/"
 
 # The interface in other languages (macos/Localization/<lang>.json)
 python3 macos/tools/l10n.py macos/Sources/RustyFiles macos/Localization "$APP/Contents/Resources"
+# the shared crates' texts (archive errors…) in every language, from the Windows app's translations (issue 1225)
+python3 macos/tools/core_texts.py . macos/Localization > "$APP/Contents/Resources/core-texts.json"
 codesign --force --sign - "$APP" >/dev/null
 echo "$APP"

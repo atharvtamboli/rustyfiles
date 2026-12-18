@@ -43,9 +43,9 @@ use crate::tray_wire::{DW_ICON_RECT, IconKey, TrayRequest, WireError, parse_copy
 pub struct CoreConfig {
     /// See the module docs.
     pub log_only: bool,
-    /// How to pack the replies to `Shell_NotifyIconGetRect`. `None` (the default) means the host does not answer those queries: they
-    /// are passed on to Explorer like everything else. The packing is UNVERIFIED (two sources disagree, probe P6 settles it), and a
-    /// wrong answer would put a program's flyout in the wrong place, which is worse than Explorer's answer.
+    /// How to pack the replies to `Shell_NotifyIconGetRect`. `None` means the host does not answer those queries: they are passed on
+    /// to Explorer like everything else, and with no Explorer every program is told the call failed (issue 1424). shell32's own
+    /// reading is [`RectPacking::OriginSize`] (see `tray_wire::rect`).
     pub rect_packing: Option<RectPacking>,
     /// For a comparison run only (`RUSTYFILES_TRAY_ANSWER_AS_EXPLORER=1`): pass Explorer's NO to a first add back to the program,
     /// as the host did until 0.8.0. See `on_copydata` for why the host answers yes; the counter `set_versions` of two runs, one
@@ -133,6 +133,9 @@ impl Core {
             // unknown here, the icon got the messages of version 0, and its menu never opened (issue 22). Told "yes", the program
             // goes on to `NIM_SETVERSION`, which Explorer accepts for the icon it holds, and both lists agree.
             Relayed::Done(Outcome::Delivered(0)) if own.is_some_and(|o| o.new_icon) && !self.cfg.answer_first_add_as_explorer => 1,
+            // A forward that did not wait (a message delivered while this thread already waited for Explorer) has no answer
+            // from Explorer: the sender gets what a tray of our own would say, as if there were no Explorer at all.
+            Relayed::Done(Outcome::Posted) => isize::from(own.is_some_and(|o| o.answer)),
             Relayed::Done(outcome) => reply_for(outcome),
             Relayed::NoTarget => isize::from(own.is_some_and(|o| o.answer)),
         }
@@ -362,7 +365,7 @@ impl Core {
         let part = q.part()?;
         let rect = {
             let st = self.shared.state.lock();
-            st.model.find_query(&q.key()).and_then(|i| st.rects.get(&i.id).copied())
+            st.model.find_query(&q.key()).and_then(|i| st.rects.get(&i.id).copied().or(st.fallback_rect))
         };
         let v = pack_reply(packing, part, rect?)?;
         bump(&self.shared.counters.rect_answered);
@@ -600,6 +603,18 @@ mod tests {
             r.core.on_copydata(DW_NOTIFY_ICON, &block(&req(Nim::Modify, d)), raw());
             assert_eq!(r.core.shared.snapshot().icons[0].tip, "later", "{o:?}");
         }
+    }
+
+    #[test]
+    fn a_message_passed_on_without_waiting_is_answered_by_the_model() {
+        // A nested relay passes the message on without waiting (relay.rs), so Explorer's answer never comes back.
+        let r = rig(Some(200), CoreConfig::default());
+        r.relay.set_outcome(Outcome::Posted);
+        let add = icon_block(Nim::Add, 1, 1, nif::MESSAGE, 0);
+        assert_eq!(r.core.on_copydata(DW_NOTIFY_ICON, &add, raw()), 1, "a new icon: the add worked at this tray");
+        assert_eq!(r.core.on_copydata(DW_NOTIFY_ICON, &add, raw()), 0, "the same icon again");
+        assert_eq!(r.core.on_copydata(DW_NOTIFY_ICON, &icon_block(Nim::Modify, 1, 1, nif::TIP, 0), raw()), 1);
+        assert_eq!(r.core.on_copydata(DW_NOTIFY_ICON, &icon_block(Nim::Modify, 9, 9, nif::TIP, 0), raw()), 0);
     }
 
     #[test]
@@ -880,6 +895,18 @@ mod tests {
         let (shared, _rx) = Shared::new();
         let r2 = Core::new(Arc::new(shared), CoreConfig { rect_packing: Some(RectPacking::Axes), ..Default::default() }, Box::new(FakeRelay::new(None, Outcome::Posted)), Box::new(FakePixels::new()), Arc::new(FakeOwners::new()), Box::new(ManualClock::default()));
         assert_eq!(r2.on_copydata(DW_ICON_RECT, &rect_query(0x10, 3, 1), raw()), 0, "no icon, nobody else: 0");
+    }
+
+    #[test]
+    fn a_new_icon_not_drawn_yet_is_answered_with_the_fallback_place() {
+        let r = rig(None, CoreConfig { rect_packing: Some(RectPacking::OriginSize), ..Default::default() });
+        r.core.shared.set_fallback_rect(Some(Rect { left: 1626, top: 1041, right: 1649, bottom: 1064 }));
+        r.core.on_copydata(DW_NOTIFY_ICON, &icon_block(Nim::Add, 0x10, 3, nif::MESSAGE, 0), raw());
+        let second = r.core.on_copydata(DW_ICON_RECT, &rect_query(0x10, 3, 2), raw());
+        let first = r.core.on_copydata(DW_ICON_RECT, &rect_query(0x10, 3, 1), raw());
+        let rc = crate::tray_wire::rect::unpack_replies(RectPacking::OriginSize, first as u32, second as u32);
+        assert_eq!(rc, Rect { left: 1626, top: 1041, right: 1649, bottom: 1064 });
+        assert_eq!(r.core.on_copydata(DW_ICON_RECT, &rect_query(0x99, 3, 1), raw()), 0, "an icon the tray does not hold gets no place");
     }
 
     #[test]

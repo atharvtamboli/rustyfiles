@@ -114,6 +114,23 @@ pub fn judge(t: &Target, live: &[LiveWindow]) -> Verdict {
     Verdict::Valid
 }
 
+/// Whether a window with this rectangle belongs to one of the `wanted` monitors, all of `monitors` being the ones there are: the
+/// monitor it overlaps most, and when it overlaps none (a taskbar parked below the edge) the one whose middle is nearest.
+pub fn on_monitor_of(rect: [i32; 4], monitors: &[[i32; 4]], wanted: &[[i32; 4]]) -> bool {
+    let overlap = |m: &[i32; 4]| -> i64 {
+        let w = (rect[2].min(m[2]) - rect[0].max(m[0])).max(0) as i64;
+        let h = (rect[3].min(m[3]) - rect[1].max(m[1])).max(0) as i64;
+        w * h
+    };
+    let dist = |m: &[i32; 4]| -> i64 {
+        let dx = ((rect[0] + rect[2]) / 2 - (m[0] + m[2]) / 2) as i64;
+        let dy = ((rect[1] + rect[3]) / 2 - (m[1] + m[3]) / 2) as i64;
+        dx * dx + dy * dy
+    };
+    let owner = monitors.iter().max_by_key(|m| (overlap(m), -dist(m)));
+    owner.is_some_and(|o| wanted.contains(o))
+}
+
 /// The windows to hide: taskbar class, Explorer's, visible, with a provable owner.
 pub fn windows_to_hide(live: &[LiveWindow]) -> Vec<Target> {
     live.iter().filter(|w| is_taskbar_class(&w.class) && w.explorer && w.visible && w.pid != 0 && w.start != 0).map(Target::of).collect()
@@ -274,12 +291,12 @@ pub struct MonitorGeom {
 ///
 /// A maximized window overhangs the work area by its frame on every side (8 px for most, 0 for some): each edge keeps its overhang.
 /// A window that was not fitted to `from` (an earlier quiet change it missed) takes the overhang of its left and top edges for the
-/// right and bottom. A window that is exactly the monitor is only fitted when its native style confirms it is ordinarily
-/// maximized. Windows whose edges fit neither reading, and windows already where they belong, are left alone.
-pub fn refit_maximized(win: [i32; 4], monitor: [i32; 4], from: [i32; 4], to: [i32; 4], ordinary: bool) -> Option<[i32; 4]> {
+/// right and bottom. Left alone: a window that is exactly the monitor (a borderless full-screen program that calls itself
+/// maximized), one whose edges fit neither reading, and one that is already where it belongs.
+pub fn refit_maximized(win: [i32; 4], monitor: [i32; 4], from: [i32; 4], to: [i32; 4]) -> Option<[i32; 4]> {
     const FRAME: std::ops::RangeInclusive<i32> = 0..=32;
     if win == monitor {
-        return (ordinary && to != win && to[2] > to[0] && to[3] > to[1]).then_some(to);
+        return None;
     }
     let over = [from[0] - win[0], from[1] - win[1], win[2] - from[2], win[3] - from[3]];
     let new = if over.iter().all(|o| FRAME.contains(o)) {
@@ -313,31 +330,57 @@ pub fn originals_to_save(already: &[WorkAreaRec], changes: &[WorkChange]) -> Vec
     out
 }
 
-/// At most `max` events in any `window_ms`: Explorer may recompute the work area whenever it likes, and setting it
-/// again every time could fight it for ever.
+/// Answers to a work area taken back: the first at once, each next one only after a pause twice as long as the one before
+/// (`first_gap_ms` up to `max_gap_ms`), and the pauses start over when nobody asked for `max_gap_ms`. A work area that Explorer
+/// recomputes now and then (a program starting, Steam did it twice within seconds) is set again within seconds; one that it keeps
+/// taking back is answered at most once per `max_gap_ms` after a few tries, so the two never fight. A plain "once a minute" left
+/// maximised windows under the dock for up to a minute after the second recompute (issues 883, 888).
+///
+/// A fight is Explorer taking the work area back right after it was set. One that held for [`HELD_MS`] was taken back by something
+/// new (the dock reloading after a setting, a click on an island, a program starting): that is answered at once and the pauses start
+/// over. Counting those as a fight let the pauses grow to a minute in ordinary use, and maximised windows stayed under the dock
+/// ("the work area was set too often lately", issue 888).
 #[derive(Clone, Debug)]
-pub struct Throttle {
-    stamps: Vec<u64>,
-    max: usize,
-    window_ms: u64,
+pub struct Backoff {
+    first_gap_ms: u64,
+    max_gap_ms: u64,
+    /// When the last answer was allowed, and the pause before the next one.
+    last_allowed: Option<(u64, u64)>,
+    /// When anyone last asked, allowed or not: a fight that goes on keeps the pauses long.
+    last_asked: u64,
+    /// Someone asked since the last answer was allowed (the first ask after it tells how long that answer held).
+    asked_since_allow: bool,
 }
 
-impl Throttle {
-    pub fn new(max: usize, window_ms: u64) -> Throttle {
-        Throttle { stamps: Vec::new(), max, window_ms }
+/// How long a work area must have held to make taking it back a new event rather than a fight (see [`Backoff`]).
+pub const HELD_MS: u64 = 5_000;
+
+impl Backoff {
+    pub fn new(first_gap_ms: u64, max_gap_ms: u64) -> Backoff {
+        Backoff { first_gap_ms, max_gap_ms, last_allowed: None, last_asked: 0, asked_since_allow: false }
     }
 
     pub fn allow(&mut self, now_ms: u64) -> bool {
-        self.stamps.retain(|t| now_ms.saturating_sub(*t) < self.window_ms);
-        if self.stamps.len() >= self.max {
-            return false;
-        }
-        self.stamps.push(now_ms);
+        let held = !self.asked_since_allow && self.last_allowed.is_some_and(|(at, _)| now_ms.saturating_sub(at) >= HELD_MS);
+        self.asked_since_allow = true;
+        let quiet = held || now_ms.saturating_sub(self.last_asked) >= self.max_gap_ms;
+        self.last_asked = now_ms;
+        let gap = match self.last_allowed {
+            Some((at, gap)) if !quiet => {
+                if now_ms.saturating_sub(at) < gap {
+                    return false;
+                }
+                (gap * 2).min(self.max_gap_ms)
+            }
+            _ => self.first_gap_ms,
+        };
+        self.last_allowed = Some((now_ms, gap));
+        self.asked_since_allow = false;
         true
     }
 
     pub fn reset(&mut self) {
-        self.stamps.clear();
+        self.last_allowed = None;
     }
 }
 
@@ -350,23 +393,21 @@ mod tests {
         let mon = [0, 0, 2560, 1440];
         let (old, new) = ([0, 0, 2560, 1392], [0, 0, 2560, 1362]);
         // the usual 8 px frame: every edge keeps its overhang (measured: a browser at -8,-8 2576x1408 on the 1392 work area)
-        assert_eq!(refit_maximized([-8, -8, 2568, 1400], mon, old, new, true), Some([-8, -8, 2568, 1370]));
+        assert_eq!(refit_maximized([-8, -8, 2568, 1400], mon, old, new), Some([-8, -8, 2568, 1370]));
         // a window without overhang
-        assert_eq!(refit_maximized([0, 0, 2560, 1392], mon, old, new, true), Some([0, 0, 2560, 1362]));
+        assert_eq!(refit_maximized([0, 0, 2560, 1392], mon, old, new), Some([0, 0, 2560, 1362]));
         // the work area grows to the whole monitor (a second monitor whose taskbar strip is given back) and shrinks again
         let side = [2560, -618, 4000, 1942];
         let side_old = [2560, -618, 4000, 1894];
-        assert_eq!(refit_maximized([2552, -626, 4008, 1902], side, side_old, side, true), Some([2552, -626, 4008, 1950]));
-        assert_eq!(refit_maximized([2552, -626, 4008, 1950], side, side, side_old, true), Some([2552, -626, 4008, 1902]));
+        assert_eq!(refit_maximized([2552, -626, 4008, 1902], side, side_old, side), Some([2552, -626, 4008, 1950]));
+        assert_eq!(refit_maximized([2552, -626, 4008, 1950], side, side, side_old), Some([2552, -626, 4008, 1902]));
         // it missed an earlier change (still fitted to an older, larger area): the left and top overhang decide
-        assert_eq!(refit_maximized([-8, -8, 2568, 1448], mon, old, new, true), Some([-8, -8, 2568, 1370]));
+        assert_eq!(refit_maximized([-8, -8, 2568, 1448], mon, old, new), Some([-8, -8, 2568, 1370]));
         // exactly the monitor: a full-screen program, not ours to move
-        assert_eq!(refit_maximized(mon, mon, old, new, false), None);
-        assert_eq!(refit_maximized(mon, mon, mon, new, true), Some(new));
-        assert_eq!(refit_maximized(mon, mon, mon, mon, true), None);
+        assert_eq!(refit_maximized(mon, mon, old, new), None);
         // already there, or placed by its own rules
-        assert_eq!(refit_maximized([-8, -8, 2568, 1370], mon, new, new, true), None);
-        assert_eq!(refit_maximized([300, 200, 1500, 900], mon, old, new, true), None);
+        assert_eq!(refit_maximized([-8, -8, 2568, 1370], mon, new, new), None);
+        assert_eq!(refit_maximized([300, 200, 1500, 900], mon, old, new), None);
     }
 
     fn live(handle: isize, class: &str, pid: u32, start: u64, visible: bool) -> LiveWindow {
@@ -470,11 +511,70 @@ mod tests {
     }
 
     #[test]
-    fn the_throttle_allows_a_few_per_window_and_forgets_old_ones() {
-        let mut th = Throttle::new(3, 60_000);
-        assert!(th.allow(0) && th.allow(1_000) && th.allow(2_000));
-        assert!(!th.allow(3_000));
-        assert!(th.allow(60_500), "the first one has aged out");
-        assert!(!th.allow(60_600));
+    fn the_backoff_answers_at_once_then_with_growing_pauses_and_starts_over_after_quiet() {
+        let mut b = Backoff::new(2_000, 60_000);
+        assert!(b.allow(0), "the first answer is at once");
+        assert!(!b.allow(1_000));
+        assert!(b.allow(2_000), "after the first pause");
+        assert!(!b.allow(5_000));
+        assert!(b.allow(6_000), "after a pause twice as long");
+        // asked every second for ten minutes: the pauses grow to the longest and stay there
+        let allowed: Vec<u64> = (7..600).map(|s| s * 1_000).filter(|&t| b.allow(t)).collect();
+        assert_eq!(allowed[..4], [14_000, 30_000, 62_000, 122_000]);
+        assert!(allowed[2..].windows(2).all(|w| w[1] - w[0] >= 60_000), "{allowed:?}");
+        // a minute of quiet: the next one is at once again, and so is its pause short
+        assert!(b.allow(700_000));
+        assert!(b.allow(702_000));
+    }
+
+    #[test]
+    fn a_work_area_that_held_a_while_is_set_again_at_once_a_fight_still_backs_off() {
+        let mut b = Backoff::new(2_000, 60_000);
+        // a fight: taken back a second after every set, asked again every second until it is answered
+        assert!(b.allow(0));
+        let mut fight = Vec::new();
+        let mut t = 1_000;
+        while fight.len() < 3 {
+            if b.allow(t) {
+                fight.push(t);
+            }
+            t += 1_000;
+        }
+        assert_eq!(fight, [2_000, 6_000, 14_000], "the pauses grow");
+        // then the last set holds, and the dock reloads (or an island is clicked) every half minute: each is answered at once
+        let last = 14_000;
+        for k in 1..6 {
+            let t = last + k * 30_000;
+            assert!(b.allow(t), "taken back 30 s after it was set: answered at once");
+            assert!(!b.allow(t + 500), "taken back half a second later: that is a fight again");
+        }
+    }
+
+    #[test]
+    fn a_reset_backoff_answers_at_once() {
+        let mut b = Backoff::new(2_000, 60_000);
+        assert!(b.allow(0) && b.allow(2_000) && !b.allow(3_000));
+        b.reset();
+        assert!(b.allow(3_100));
+    }
+}
+
+#[cfg(test)]
+mod on_monitor_tests {
+    use super::on_monitor_of;
+
+    const A: [i32; 4] = [0, 0, 2560, 1440];
+    const B: [i32; 4] = [-1440, -200, 0, 2359];
+
+    #[test]
+    fn a_window_belongs_to_the_monitor_it_overlaps_most_or_is_nearest_to() {
+        let all = [A, B];
+        assert!(on_monitor_of([0, 1392, 2560, 1440], &all, &[A]));
+        assert!(!on_monitor_of([0, 1392, 2560, 1440], &all, &[B]));
+        // parked a few pixels over B's bottom edge, and wholly below it
+        assert!(on_monitor_of([-1440, 2357, 0, 2405], &all, &[B]));
+        assert!(on_monitor_of([-1440, 2400, 0, 2448], &all, &[B]));
+        assert!(!on_monitor_of([-1440, 2400, 0, 2448], &all, &[A]));
+        assert!(!on_monitor_of([0, 0, 10, 10], &[], &[A]));
     }
 }

@@ -3,7 +3,8 @@
 //! user moved here, in rows of up to six, each a 20 px picture in a 40 px cell.
 //!
 //! WHAT IT DOES. A click on a cell is the click on the icon (left, right, middle, double): it goes to the program through the tray host.
-//! After a left, middle or double click the panel puts itself away (something was chosen). After a RIGHT click it stays: the program
+//! After a middle or double click the panel puts itself away (something was chosen); after a single left click it stays, so the second
+//! press of a double click still finds the icon (issue 1964), and goes when the program comes to the front. After a RIGHT click it stays: the program
 //! shows its own menu, and the panel is held up while that menu is and goes with it (`panel::hold_for_menu`, `geo::menu_hold`), as
 //! Windows' own panel does. (A click from the keyboard still puts the panel away: the view has stopped listening to keys by then.) Dragging a cell out of the panel onto a gap of
 //! the strip shows the icon again; dragging an icon of the strip onto the panel or onto the chevron hides it. The drag is followed by
@@ -132,8 +133,8 @@ impl OverflowView {
         if self.popup.is_none() && self.shown {
             // an island growing into this panel: its glass is a shape in the window that the growth moves (grow_host.rs)
             self.popup = Some(match super::grow_host::shape_for_attach(super::panel::OVERFLOW, cx) {
-                Some((shape, radius)) => PopupGlass::start_panel_shaped(self.hwnd, dark, shape, radius),
-                None => PopupGlass::start_panel(self.hwnd, dark),
+                Some((shape, radius)) => PopupGlass::start_dock_panel_shaped(self.hwnd, dark, shape, radius),
+                None => PopupGlass::start_dock_panel(self.hwnd, dark),
             });
             self._watch = Some(glass_watch::watch(cx, |this: &mut Self| this.popup.as_mut()));
         }
@@ -200,7 +201,7 @@ impl Render for OverflowView {
         let look = Look::of(pal);
         // The island's glass is growing into this panel (`grow_host.rs`): the motion decides what is seen, the 120 ms easing stays out of it.
         let grown = super::grow_host::view_frame(super::panel::OVERFLOW, cx);
-        let fill = glass_watch::panel_fill(look.dark, grown.map_or_else(|| self.popup.as_ref().is_none_or(|g| g.fallback()), |g| g.plain));
+        let fill = glass_watch::dock_panel_fill(look.dark, grown.map_or_else(|| self.popup.as_ref().is_none_or(|g| g.fallback()), |g| g.plain));
         let frame = match (self.anim, grown) {
             (_, Some(_)) | (None, None) => geo::Frame { opacity: 1.0, drop_px: 0.0, done: true },
             (Some((t, opening)), None) => geo::frame(t.elapsed().as_millis() as u32, opening, crate::settings::animations()),

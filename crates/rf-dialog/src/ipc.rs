@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, HMODULE, HWND, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile};
-use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
 use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcessId};
@@ -83,6 +83,23 @@ fn pump_until(event: HANDLE, timeout: Option<Duration>) -> bool {
     }
 }
 
+/// Takes back an overlapped operation on `pipe` that is still running, and waits until the system is done with `ov` (and with the
+/// buffer it was given). Call it before `ov` or its buffer goes out of scope with the operation unfinished.
+///
+/// WHY (issue 1126, a private review: "on ConnectNamedPipe timeout or WM_QUIT, pick()/io() return without calling CancelIoEx +
+/// GetOverlappedResult(..., true)"). A pending read, write or connect keeps the addresses it was given; returning from the
+/// function that owns them on a timeout or on the app's WM_QUIT left the kernel free to write into a stack that was already reused,
+/// inside the app that asked for the dialog. Cancelled and waited for, nothing is written after the return.
+fn abandon(pipe: HANDLE, ov: &OVERLAPPED) {
+    let mut n = 0u32;
+    // SAFETY: `ov` is the OVERLAPPED of the operation started on `pipe`; both outlive these two calls, and the wait returns only once
+    // the system no longer uses them
+    unsafe {
+        let _ = CancelIoEx(pipe, Some(ov));
+        let _ = GetOverlappedResult(pipe, ov, &mut n, true);
+    }
+}
+
 /// Overlapped read/write of exactly `buf.len()` bytes, pumping messages meanwhile.
 fn io(pipe: HANDLE, event: HANDLE, buf: &mut [u8], write: bool) -> bool {
     let mut done = 0usize;
@@ -100,6 +117,8 @@ fn io(pipe: HANDLE, event: HANDLE, buf: &mut [u8], write: bool) -> bool {
             Ok(()) => {}
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
                 if !pump_until(event, None) {
+                    // (the app is quitting, or the wait failed: the read or write still holds `ov` and `buf`, see `abandon`)
+                    abandon(pipe, &ov);
                     return false;
                 }
                 if unsafe { GetOverlappedResult(pipe, &ov, &mut n, false) }.is_err() {
@@ -142,8 +161,57 @@ fn client_image(pipe: HANDLE) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
 }
 
+/// Whether two paths name one file. Each is resolved first: Windows gives the client's image with every junction resolved, while the
+/// sidecar file keeps the path rustyfiles was started from, and a Scoop install starts it through `scoop\apps\rustyfiles\current`, a
+/// junction to the version's folder, so the two spellings never matched and every app got Windows' own dialog (issue 2173).
 fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-    a.to_string_lossy().trim_start_matches(r"\\?\").eq_ignore_ascii_case(b.to_string_lossy().trim_start_matches(r"\\?\"))
+    let plain = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    plain(a).eq_ignore_ascii_case(&plain(b))
+}
+
+/// Whether `img` is the Microsoft Store edition's own program: `rustyfiles.exe` in a package of ours under `Program Files\WindowsApps`,
+/// a folder only Windows' installer writes. The Store edition starts through its launcher outside the package (crates/rf-launcher,
+/// `rustyfiles-open`), whose path is the one in the sidecar file, while the app that answers runs from the package's folder, which
+/// changes with every Store update (notes/design/2026-12-16-store-uninstall-safety.md).
+fn store_package_exe(img: &std::path::Path) -> bool {
+    let Some(pf) = std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")) else { return false };
+    let prefix = format!(r"{}\WindowsApps\GelenMedya.rustyfiles_", std::path::Path::new(&pf).display()).to_lowercase();
+    let img = img.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase();
+    img.starts_with(&prefix) && img.ends_with(r"\rustyfiles.exe") && !img.contains(r"\..\")
+}
+
+#[cfg(test)]
+mod tests {
+    /// The same file through a junction (as Scoop's `current` folder is) is the same file; another file is not.
+    /// The Store edition's program answers from its package's folder; a look-alike elsewhere does not.
+    #[test]
+    fn only_rustyfiles_in_our_package_folder_is_the_store_edition() {
+        let pf = std::path::PathBuf::from(std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")).unwrap());
+        let ours = pf.join(r"WindowsApps\GelenMedya.rustyfiles_1.3.0.0_x64__3p6vatfpyx9c6\rustyfiles.exe");
+        assert!(super::store_package_exe(&ours));
+        assert!(super::store_package_exe(std::path::Path::new(&format!(r"\\?\{}", ours.display()))));
+        assert!(!super::store_package_exe(&pf.join(r"WindowsApps\Other.app_1.0.0.0_x64__x\rustyfiles.exe")));
+        assert!(!super::store_package_exe(&pf.join(r"WindowsApps\GelenMedya.rustyfiles_1.3.0.0_x64__3p6vatfpyx9c6\other.exe")));
+        assert!(!super::store_package_exe(std::path::Path::new(r"C:\Users\x\AppData\Local\WindowsApps\GelenMedya.rustyfiles_1\rustyfiles.exe")));
+    }
+
+    #[test]
+    fn a_path_through_a_junction_names_the_same_file() {
+        let root = std::env::temp_dir().join(format!("rf-dialog-junction-{}", std::process::id()));
+        let real = root.join("1.2.1");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("rustyfiles.exe"), b"x").unwrap();
+        std::fs::write(real.join("other.exe"), b"y").unwrap();
+        let link = root.join("current");
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&real).output().is_ok_and(|o| o.status.success());
+        if made {
+            assert!(super::same_file(&real.join("rustyfiles.exe"), &link.join("rustyfiles.exe")));
+            assert!(!super::same_file(&real.join("other.exe"), &link.join("rustyfiles.exe")));
+        }
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(super::same_file(std::path::Path::new(r"C:\Windows\notepad.exe"), std::path::Path::new(r"\\?\c:\windows\NOTEPAD.EXE")));
+    }
 }
 
 /// Asks rustyfiles. `None`: it couldn't be reached or broke off (the caller shows Windows'
@@ -192,6 +260,8 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
                 if !pump_until(event.0, Some(CONNECT_TIMEOUT)) {
                     crate::log("pick: rustyfiles didn't connect");
+                    // (the connect still holds `ov` on this stack, see `abandon`)
+                    abandon(pipe.0, &ov);
                     return None;
                 }
             }
@@ -201,7 +271,7 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
         // only rustyfiles itself may answer (a private security report: another program that connected first could hand the app a
         // forged answer)
         match client_image(pipe.0) {
-            Some(img) if same_file(&img, &exe) => {}
+            Some(img) if same_file(&img, &exe) || store_package_exe(&img) => {}
             other => {
                 crate::log(&format!("pick: the pipe's other end is not rustyfiles ({:?}); Windows' dialog instead", other));
                 return None;

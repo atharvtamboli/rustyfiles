@@ -105,12 +105,32 @@ impl Wallpaper {
     /// `WallPaper` is Windows' transcoded copy of whatever was applied last, while the desktop's own value is the original picture the
     /// user chose for it. (The COM source already answers for the current desktop.)
     pub fn pictures(&self) -> Vec<Option<PathBuf>> {
+        self.pictures_with(&|_| true)
+    }
+
+    /// [`Self::pictures`] with the disk asked (`readable`: the file can be opened), for whoever draws the picture.
+    ///
+    /// WHY (Discord, 2026-12-16: a black desktop on every screen with rustyfiles as the shell, whatever picture was set). The desktop's
+    /// own value is written by Explorer. With no Explorer nothing updates it: a picture set through the system call only reaches
+    /// `WallPaper`, and the desktop's value went on naming an older picture that was no longer there, so the colour was drawn for
+    /// good. Two rules follow. A `WallPaper` that is not Windows' transcoded copy is an original itself and the last word. And a
+    /// desktop's value whose file is gone gives way to `WallPaper` (Explorer shows its transcoded copy then, too).
+    pub fn pictures_with(&self, readable: &dyn Fn(&Path) -> bool) -> Vec<Option<PathBuf>> {
         let own = (self.source == Source::Registry)
             .then(|| self.per_desktop.iter().find(|d| d.current).and_then(|d| d.picture.clone()))
-            .flatten();
+            .flatten()
+            .filter(|p| readable(p));
         self.monitors
             .iter()
-            .map(|m| if self.kind == BackgroundKind::SolidColor { None } else { own.clone().or_else(|| m.picture.clone()) })
+            .map(|m| {
+                if self.kind == BackgroundKind::SolidColor {
+                    return None;
+                }
+                match (&own, &m.picture) {
+                    (Some(_), Some(p)) if !is_transcoded_copy(p) && readable(p) => Some(p.clone()),
+                    _ => own.clone().or_else(|| m.picture.clone()),
+                }
+            })
             .collect()
     }
 }
@@ -252,20 +272,41 @@ pub struct Tracker {
     last: Option<(Wallpaper, Vec<Option<FileStamp>>)>,
 }
 
+type NormalizedMonitors = Vec<(String, Rect, Option<PathBuf>, Option<FileStamp>)>;
+
+fn normalized_monitors(w: &Wallpaper, stamps: &[Option<FileStamp>]) -> NormalizedMonitors {
+    let pics = w.pictures();
+    let mut entries: NormalizedMonitors = w
+        .monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.device.clone(), m.rect, pics.get(i).cloned().flatten(), stamps.get(i).copied().flatten()))
+        .collect();
+    entries.sort_by(|a, b| (a.1.left, a.1.top, &a.0).cmp(&(b.1.left, b.1.top, &b.0)));
+    entries
+}
+
 impl Tracker {
     pub fn update(&mut self, now: Wallpaper, stamper: &dyn Stamper) -> Option<Changed> {
         let stamps: Vec<Option<FileStamp>> = now.pictures().iter().map(|p| p.as_deref().and_then(|p| stamper.stamp(p))).collect();
         let changed = match &self.last {
             None => Changed { first: true, ..Default::default() },
-            Some((old, old_stamps)) => Changed {
-                first: false,
-                monitors: old.monitors.iter().map(|m| (&m.device, m.rect)).ne(now.monitors.iter().map(|m| (&m.device, m.rect))),
-                pictures: old.pictures() != now.pictures(),
-                rewritten: old.pictures() == now.pictures() && *old_stamps != stamps,
-                position: old.position != now.position,
-                background: old.background != now.background,
-                kind: old.kind != now.kind,
-            },
+            Some((old, old_stamps)) => {
+                let a = normalized_monitors(old, old_stamps);
+                let b = normalized_monitors(&now, &stamps);
+                let monitors = a.iter().map(|e| (&e.0, e.1)).ne(b.iter().map(|e| (&e.0, e.1)));
+                let pictures = a.iter().map(|e| &e.2).ne(b.iter().map(|e| &e.2));
+                let rewritten = !pictures && a.iter().map(|e| e.3).ne(b.iter().map(|e| e.3));
+                Changed {
+                    first: false,
+                    monitors,
+                    pictures,
+                    rewritten,
+                    position: old.position != now.position,
+                    background: old.background != now.background,
+                    kind: old.kind != now.kind,
+                }
+            }
         };
         let any = changed.any();
         self.last = Some((now, stamps));
@@ -445,6 +486,16 @@ mod tests {
         let mut c = w.clone();
         c.source = Source::DesktopWallpaperCom;
         assert!(c.pictures().iter().all(|p| p.as_deref().is_some_and(is_transcoded_copy)));
+        // a desktop's value whose file is gone gives way to the transcoded copy (the black desktop of 2026-12-16)
+        assert!(w.pictures_with(&|p| is_transcoded_copy(p)).iter().all(|p| p.as_deref().is_some_and(is_transcoded_copy)));
+        // a WallPaper that is an original itself (set through the system call, which with no Explorer never reaches the desktop's
+        // value) is the last word, unless its own file is gone
+        let mut set_by_call = w.clone();
+        for m in &mut set_by_call.monitors {
+            m.picture = Some(PathBuf::from(r"D:\new.png"));
+        }
+        assert!(set_by_call.pictures().iter().all(|p| p.as_deref() == Some(Path::new(r"D:\new.png"))));
+        assert!(set_by_call.pictures_with(&|p| p != Path::new(r"D:\new.png")).iter().all(|p| p.as_deref() == Some(Path::new(r"D:\two.png"))));
         // a desktop without a value falls back to the registry's WallPaper
         let r2 = base().cu_binary(KEY_VIRTUAL_DESKTOPS, "VirtualDesktopIDs", &a).cu_binary(KEY_VIRTUAL_DESKTOPS, "CurrentVirtualDesktop", &a);
         let w2 = read_registry(&r2, &mons());
@@ -563,5 +614,28 @@ mod tests {
         assert_ne!(t1.canonical(), t2.canonical());
         assert_eq!(t3.canonical(), t4.canonical());
         assert!(base.canonical().starts_with("rfwall2|d:\\a.png|10|5|1920x1080|4|"));
+    }
+
+    #[test]
+    fn tracker_ignores_monitor_enumeration_order_when_wallpapers_match() {
+        let stamps = FakeStamps(std::cell::RefCell::new(vec![
+            (PathBuf::from(r"D:\primary.png"), FileStamp { modified_ms: 10, size: 5 }),
+            (PathBuf::from(r"D:\secondary.png"), FileStamp { modified_ms: 20, size: 7 }),
+        ]));
+        let m1 = MonitorWallpaper { device: "M1".into(), rect: Rect::new(0, 0, 2560, 1440), picture: Some(PathBuf::from(r"D:\primary.png")) };
+        let m2 = MonitorWallpaper { device: "M2".into(), rect: Rect::new(2560, 0, 4480, 1080), picture: Some(PathBuf::from(r"D:\secondary.png")) };
+        let wp = |monitors: Vec<MonitorWallpaper>| Wallpaper {
+            source: Source::DesktopWallpaperCom,
+            monitors,
+            position: Position::Fill,
+            position_assumed: false,
+            background: Rgb(0, 0, 0),
+            kind: BackgroundKind::Picture,
+            slideshow: None,
+            per_desktop: Vec::new(),
+        };
+        let mut t = Tracker::default();
+        assert!(t.update(wp(vec![m1.clone(), m2.clone()]), &stamps).unwrap().first);
+        assert_eq!(t.update(wp(vec![m2, m1]), &stamps), None, "reordered monitors must not fire a wallpaper change");
     }
 }

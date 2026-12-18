@@ -34,6 +34,11 @@ pub fn is_msi(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("msi"))
 }
 
+/// A setup information file. Windows gives it an Install verb of its own.
+pub fn is_inf(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("inf"))
+}
+
 /// A disk image Windows can mount as a drive.
 pub fn is_disk_image(p: &Path) -> bool {
     let e = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -56,6 +61,28 @@ pub fn has_verb(p: &Path, verb: &str) -> bool {
     })
 }
 
+/// Whether the file's type has a drop handler (`shellex\DropHandler` of the class Windows opens it with, the user's choice
+/// included): the shell then takes files dropped ON such a file, as Explorer does. A Python script runs with them (the Python
+/// launcher's handler), a zip takes them in, a `.vbs` or `.js` gets them as arguments. Registry reads only.
+pub fn has_drop_handler(p: &Path) -> bool {
+    use windows::Win32::System::Registry::{HKEY, KEY_READ, RegCloseKey, RegOpenKeyExW};
+    use windows::Win32::UI::Shell::{ASSOCF_NONE, ASSOCKEY_SHELLEXECCLASS, AssocQueryKeyW};
+    let Some(ext) = p.extension().map(|e| format!(".{}", e.to_string_lossy())) else { return false };
+    let ext = wide(&ext);
+    // SAFETY: the string ends in a zero; every key opened here is closed before returning
+    unsafe {
+        let Ok(class) = AssocQueryKeyW(ASSOCF_NONE, ASSOCKEY_SHELLEXECCLASS, PCWSTR(ext.as_ptr()), PCWSTR::null()) else { return false };
+        let sub = wide(r"shellex\DropHandler");
+        let mut handler = HKEY::default();
+        let found = RegOpenKeyExW(class, PCWSTR(sub.as_ptr()), None, KEY_READ, &mut handler).is_ok();
+        if found {
+            let _ = RegCloseKey(handler);
+        }
+        let _ = RegCloseKey(class);
+        found
+    }
+}
+
 pub fn set_wallpaper(path: &Path) -> anyhow::Result<()> {
     let mut w = wide(path);
     unsafe {
@@ -71,7 +98,7 @@ pub fn install_font_for_user(path: &Path) -> anyhow::Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA yok"))?;
     let dir = PathBuf::from(base).join("Microsoft").join("Windows").join("Fonts");
     std::fs::create_dir_all(&dir)?;
-    let name = path.file_name().ok_or_else(|| anyhow::anyhow!("geçersiz ad"))?;
+    let name = path.file_name().ok_or_else(|| anyhow::anyhow!(crate::tr::tr("geçersiz ad")))?;
     let dest = dir.join(name);
     if !dest.exists() {
         std::fs::copy(path, &dest)?;
@@ -96,6 +123,23 @@ pub fn install_font_for_user(path: &Path) -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_type_with_a_drop_handler_takes_files_dropped_on_it() {
+        // (every Windows registers one for programs and batch files: they are started with the files)
+        assert!(has_drop_handler(Path::new(r"C:\x\tool.exe")));
+        assert!(has_drop_handler(Path::new(r"C:\x\job.BAT")));
+        assert!(!has_drop_handler(Path::new(r"C:\x\notes.rf-no-such-type")));
+        assert!(!has_drop_handler(Path::new(r"C:\x\no-extension")));
+    }
+
+    #[test]
+    fn an_inf_file_is_told_by_its_extension() {
+        assert!(is_inf(Path::new("cursor.inf")));
+        assert!(is_inf(Path::new("cursor.INF")));
+        assert!(!is_inf(Path::new("cursor.ini")));
+        assert!(!is_inf(Path::new("no-extension")));
+    }
 
     #[test]
     fn a_verb_is_found_only_when_the_type_has_it() {

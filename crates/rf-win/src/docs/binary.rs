@@ -87,16 +87,16 @@ impl Db {
     fn open(path: &Path) -> Result<Db> {
         let mut file = File::open(path)?;
         let mut h = [0u8; 100];
-        file.read_exact(&mut h).context("SQLite veritabanı okunamadı")?;
+        file.read_exact(&mut h).context(crate::tr::tr("SQLite veritabanı okunamadı"))?;
         if &h[..16] != b"SQLite format 3\0" {
-            bail!("SQLite veritabanı değil");
+            bail!(crate::tr::tr("SQLite veritabanı değil"));
         }
         let page_size = match u16::from_be_bytes([h[16], h[17]]) {
             1 => 65536,
             n => n as usize,
         };
         if page_size < 512 || !page_size.is_power_of_two() {
-            bail!("SQLite veritabanı okunamadı");
+            bail!(crate::tr::tr("SQLite veritabanı okunamadı"));
         }
         let len = file.metadata()?.len();
         Ok(Db { file, page_size, usable: page_size - h[20] as usize, encoding: u32::from_be_bytes([h[56], h[57], h[58], h[59]]), pages: (len / page_size as u64) as u32, budget: 20_000 })
@@ -105,7 +105,7 @@ impl Db {
     /// Page `n` (the first is 1).
     fn page(&mut self, n: u32) -> Result<Vec<u8>> {
         if n == 0 || n > self.pages || self.budget == 0 {
-            bail!("SQLite veritabanı okunamadı");
+            bail!(crate::tr::tr("SQLite veritabanı okunamadı"));
         }
         self.budget -= 1;
         let mut buf = vec![0u8; self.page_size];
@@ -122,7 +122,8 @@ impl Db {
         }
     }
 
-    /// The whole payload of a table leaf cell: what is on the page plus its overflow pages.
+    /// The payload of a table leaf cell: what is on the page plus its overflow pages, at most
+    /// [`MAX_PAYLOAD`] bytes of it.
     fn payload(&mut self, page: &[u8], at: usize, len: usize) -> Result<Vec<u8>> {
         let u = self.usable;
         let x = u - 35;
@@ -133,13 +134,17 @@ impl Db {
             let k = m + (len - m) % (u - 4);
             if k <= x { k } else { m }
         };
-        let mut out = page.get(at..at + local).context("SQLite veritabanı okunamadı")?.to_vec();
+        let mut out = page.get(at..at + local).context(crate::tr::tr("SQLite veritabanı okunamadı"))?.to_vec();
         if local < len {
-            let mut next = u32::from_be_bytes(page.get(at + local..at + local + 4).context("SQLite veritabanı okunamadı")?.try_into()?);
-            while next != 0 && out.len() < len {
+            let mut next = u32::from_be_bytes(page.get(at + local..at + local + 4).context(crate::tr::tr("SQLite veritabanı okunamadı"))?.try_into()?);
+            // A preview row shows the start of each value, and the length comes from the file: a damaged one claiming
+            // gigabytes, with an overflow chain that loops back on itself, would otherwise be read until the page budget ran
+            // out (20,000 pages of 64 KB, 1.3 GB for one row). A value past the first MB reads as missing.
+            let want = len.min(MAX_PAYLOAD);
+            while next != 0 && out.len() < want {
                 let p = self.page(next)?;
                 next = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
-                let take = (len - out.len()).min(u - 4);
+                let take = (want - out.len()).min(u - 4);
                 out.extend_from_slice(&p[4..4 + take]);
             }
         }
@@ -244,7 +249,9 @@ impl Db {
 /// KEY column is stored as the row's id, not in the row).
 fn columns(sql: &str) -> (Vec<String>, Option<usize>) {
     let Some(open) = sql.find('(') else { return (Vec::new(), None) };
-    let body = &sql[open + 1..sql.rfind(')').unwrap_or(sql.len())];
+    // (the statement comes from the file: a damaged one with its last `)` before the first `(` must not panic)
+    let end = sql.rfind(')').filter(|&e| e > open).unwrap_or(sql.len());
+    let body = &sql[open + 1..end];
     let mut parts = Vec::new();
     let (mut depth, mut start) = (0i32, 0usize);
     for (i, c) in body.char_indices() {
@@ -276,6 +283,8 @@ fn columns(sql: &str) -> (Vec<String>, Option<usize>) {
     (names, rowid)
 }
 
+/// What is read of one row's payload (see [`Db::payload`]).
+const MAX_PAYLOAD: usize = 1 << 20;
 const SQLITE_TABLES: usize = 40;
 const SQLITE_ROWS: usize = 8;
 
@@ -359,7 +368,7 @@ pub(super) fn minidump(path: &Path, tr: Tr) -> Result<String> {
     let mut head = vec![0u8; len.min(8 << 20) as usize];
     f.read_exact(&mut head)?;
     if !head.starts_with(b"MDMP") {
-        bail!("Bellek dökümü okunamadı");
+        bail!(crate::tr::tr("Bellek dökümü okunamadı"));
     }
     let read_at = |f: &mut File, at: u64, n: usize| -> Option<Vec<u8>> {
         if at.checked_add(n as u64)? > len {
@@ -470,20 +479,20 @@ fn prefetch_bytes(raw: Vec<u8>) -> Result<Vec<u8>> {
         return Ok(raw);
     }
     const XPRESS_HUFF: u16 = 4;
-    let size = u32le(&raw, 4).context("Prefetch dosyası okunamadı")?;
+    let size = u32le(&raw, 4).context(crate::tr::tr("Prefetch dosyası okunamadı"))?;
     if size > 64 << 20 {
-        bail!("Prefetch dosyası okunamadı");
+        bail!(crate::tr::tr("Prefetch dosyası okunamadı"));
     }
     let mut out = vec![0u8; size as usize];
     let (mut ws, mut frag, mut done) = (0u32, 0u32, 0u32);
     unsafe {
         if RtlGetCompressionWorkSpaceSize(XPRESS_HUFF, &mut ws, &mut frag) != 0 {
-            bail!("Prefetch dosyası açılamadı");
+            bail!(crate::tr::tr("Prefetch dosyası açılamadı"));
         }
         let mut workspace = vec![0u8; ws as usize];
         let st = RtlDecompressBufferEx(XPRESS_HUFF, out.as_mut_ptr(), size, raw[8..].as_ptr(), (raw.len() - 8) as u32, &mut done, workspace.as_mut_ptr().cast());
         if st != 0 {
-            bail!("Prefetch dosyası açılamadı");
+            bail!(crate::tr::tr("Prefetch dosyası açılamadı"));
         }
     }
     out.truncate(done as usize);
@@ -493,7 +502,7 @@ fn prefetch_bytes(raw: Vec<u8>) -> Result<Vec<u8>> {
 /// (program, run count, last runs as Unix ms, files it loaded) of a decompressed prefetch file.
 fn prefetch_parse(b: &[u8]) -> Result<(String, u32, Vec<i64>, Vec<String>)> {
     if b.get(4..8) != Some(b"SCCA") {
-        bail!("Prefetch dosyası okunamadı");
+        bail!(crate::tr::tr("Prefetch dosyası okunamadı"));
     }
     let version = u32le(b, 0).unwrap_or(0);
     let name = utf16le(b.get(16..76).unwrap_or(&[]));
@@ -547,6 +556,30 @@ mod tests {
         let (names, rowid) = columns("CREATE TABLE \"kişi\" (id INTEGER PRIMARY KEY, \"ad\" TEXT NOT NULL, puan REAL DEFAULT (1.5), PRIMARY KEY (id), CHECK (puan > 0))");
         assert_eq!(names, vec!["id", "ad", "puan"]);
         assert_eq!(rowid, Some(0));
+        // a damaged statement whose last `)` comes before its first `(`: read to the end, no panic
+        assert_eq!(columns("CREATE TABLE t) (a, b").0, vec!["a", "b"]);
+        assert_eq!(columns(")(").0, Vec::<String>::new());
+    }
+
+    /// A row claiming a terabyte whose overflow chain loops back on itself: one MB is read, not the whole page budget.
+    #[test]
+    fn a_looping_overflow_chain_reads_a_bounded_amount() {
+        const PAGE: usize = 512;
+        // page 2 is an overflow page pointing at itself
+        let mut file = vec![0u8; PAGE * 2];
+        file[PAGE..PAGE + 4].copy_from_slice(&2u32.to_be_bytes());
+        let p = std::env::temp_dir().join(format!("rf-sqlite-loop-{}.db", std::process::id()));
+        std::fs::write(&p, &file).unwrap();
+        let mut db = Db { file: File::open(&p).unwrap(), page_size: PAGE, usable: PAGE, encoding: 1, pages: 2, budget: 20_000 };
+        // the cell: a few bytes on its page, then the number of the first overflow page
+        let local = ((PAGE - 12) * 32 / 255) - 23;
+        let mut cell = vec![b'x'; local];
+        cell.extend_from_slice(&2u32.to_be_bytes());
+        let out = db.payload(&cell, 0, 1 << 40);
+        let _ = std::fs::remove_file(&p);
+        let out = out.unwrap();
+        assert_eq!(out.len(), MAX_PAYLOAD);
+        assert!(20_000 - db.budget <= (MAX_PAYLOAD / (PAGE - 4)) as u32 + 1, "{} pages read", 20_000 - db.budget);
     }
 
     /// A database made by hand, one page of schema and one of rows: read back as a table.

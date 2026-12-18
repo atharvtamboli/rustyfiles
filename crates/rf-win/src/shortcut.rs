@@ -71,6 +71,27 @@ pub fn create(link_path: &Path, target: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Creates (or overwrites) `link_path` pointing at a shell item that has no file of its own, named by its parsing name: an app of "All
+/// apps" (`shell:AppsFolder\<AppUserModelID>`, a packaged app such as Claude or Calculator). This is the shortcut Windows' own Start makes
+/// when such an app is dragged onto the desktop: it holds the item's ID list, and opening it starts the app.
+pub fn create_for_item(link_path: &Path, parsing_name: &str) -> anyhow::Result<()> {
+    use windows::Win32::UI::Shell::{Common::ITEMIDLIST, ILFree, SHParseDisplayName};
+    ensure_com();
+    unsafe {
+        let name = wide(Path::new(parsing_name));
+        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        SHParseDisplayName(PCWSTR(name.as_ptr()), None, &mut pidl, 0, None)?;
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let set = link.SetIDList(pidl);
+        ILFree(Some(pidl));
+        set?;
+        let file: IPersistFile = link.cast()?;
+        let l = wide(link_path);
+        file.Save(PCWSTR(l.as_ptr()), true)?;
+    }
+    Ok(())
+}
+
 /// What the Shortcut tab shows and edits.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Details {
@@ -103,6 +124,23 @@ fn load_link(path: &Path) -> anyhow::Result<(IShellLinkW, IPersistFile)> {
         let w = wide(path);
         file.Load(PCWSTR(w.as_ptr()), STGM_READ)?;
         Ok((link, file))
+    }
+}
+
+/// The desktop-absolute parsing name of a `.lnk` target's ID list (for shell targets such as `::{2559A1F3-...}` that have no
+/// file-system path), when readable.
+pub(crate) fn target_parsing_name(path: &Path) -> Option<String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING};
+    let (link, _file) = load_link(path).ok()?;
+    unsafe {
+        let pidl = link.GetIDList().ok()?;
+        let name = SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING);
+        CoTaskMemFree(Some(pidl as *const _));
+        let raw = name.ok()?;
+        let s = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0 as *const _));
+        s
     }
 }
 
@@ -169,6 +207,12 @@ pub fn save(path: &Path, d: &Details) -> anyhow::Result<()> {
 /// `rf_core::hotkey`, where they are tested; this is the name the Properties window has always called.
 pub fn hotkey_text(hotkey: u16) -> String {
     rf_core::hotkey::text(hotkey)
+}
+
+pub fn is_access_denied(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<windows::core::Error>()
+        .is_some_and(|e| e.code() == windows::Win32::Foundation::E_ACCESSDENIED)
+        || format!("{err:#}").contains("0x80070005")
 }
 
 #[cfg(test)]
@@ -275,5 +319,15 @@ mod tests {
         assert!(info.args.is_empty());
         assert!(same(&info.working_dir, &dir), "{:?} vs {:?}", info.working_dir, dir);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn access_denied_detection() {
+        let e = anyhow::Error::new(windows::core::Error::from(windows::Win32::Foundation::E_ACCESSDENIED));
+        assert!(is_access_denied(&e));
+        let txt = anyhow::anyhow!("IPersistFile::Save failed (0x80070005)");
+        assert!(is_access_denied(&txt));
+        let other = anyhow::anyhow!("not found");
+        assert!(!is_access_denied(&other));
     }
 }

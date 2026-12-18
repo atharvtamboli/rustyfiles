@@ -48,6 +48,8 @@ pub(crate) fn hwnd_of(window: &Window) -> isize {
 
 pub struct LookWindow {
     pub(crate) path: PathBuf,
+    /// The second file when two are compared (`path` is then the left one).
+    pub(crate) other: Option<PathBuf>,
     pub(crate) title: SharedString,
     pub(crate) pinned: bool,
     pub(crate) topmost: bool,
@@ -63,6 +65,10 @@ pub struct LookWindow {
     pub(crate) hwnd: isize,
     /// Her yüklemede artar: içerik geçiş animasyonu yeniden başlar.
     load_gen: u64,
+    /// The fade's own count: it moves only for a file shown after a pause, not while the arrows step through a folder (issue 1949:
+    /// each picture started from invisible again, and stepping fast blinked).
+    fade_gen: u64,
+    last_load: Option<std::time::Instant>,
     /// Otomatik yeniden yükleme: dosyanın klasörü izlenir.
     _watch: Option<rf_win::watch::DirWatch>,
     _watch_task: Option<Task<()>>,
@@ -70,6 +76,8 @@ pub struct LookWindow {
     _hide: Option<Task<()>>,
     /// The file being opened off the UI thread (a slow place, see `load_in_background`).
     _loading: Option<Task<()>>,
+    /// Stops the reads of the file opened off the UI thread when it goes: another file, or the window closed (issue 2301).
+    _load_abort: Option<LoadAbort>,
     _subs: Vec<Subscription>,
     viewer: Box<dyn Viewer>,
     /// Pencerenin bizim verdiğimiz son boyutu (pencerenin bildirdiği haliyle).
@@ -80,10 +88,50 @@ pub struct LookWindow {
     resizing_until: Option<std::time::Instant>,
 }
 
+/// Whether fitting the next file changes the window size enough to see. A frame or two of
+/// difference is the window settling on the size it was asked for, not a new size.
+fn size_changes(cur: (f32, f32), size: (f32, f32)) -> bool {
+    (cur.0 - size.0).abs() > 2.0 || (cur.1 - size.1).abs() > 2.0
+}
+
 /// Dosyanın klasöründe değişiklik oldu: yeniden yüklensin mi? Silinme ya da geri gelme her zaman
 /// (Bilgi kartına "dosya yok" ile geçilir); içerik değişikliği yalnız otomatik yeniden yükleme açıksa.
 fn should_reload(auto_reload: bool, existed: bool, exists: bool, changed: bool) -> bool {
     existed != exists || (auto_reload && exists && changed)
+}
+
+/// The switches that stop the reads of files being opened off the UI thread, by path (a viewer's loader is only given the
+/// file, see `crate::look::viewer::Viewer::loader`).
+static LOAD_ABORTS: std::sync::Mutex<Vec<(PathBuf, std::sync::Arc<std::sync::atomic::AtomicBool>)>> = std::sync::Mutex::new(Vec::new());
+
+/// The switch that stops the reads of `path` once its window lets it go; a fresh one that nothing sets when no window opens it.
+pub(crate) fn load_abort(path: &std::path::Path) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let list = LOAD_ABORTS.lock().unwrap_or_else(|e| e.into_inner());
+    list.iter().find(|(p, _)| p == path).map(|(_, a)| a.clone()).unwrap_or_default()
+}
+
+/// Held by the window while the file it opened off the UI thread is its own: let go (another file, the window closed), the
+/// file's reads stop (issue 2301: a 75 GB video on a NAS was read for minutes after its preview was closed).
+pub(crate) struct LoadAbort {
+    path: PathBuf,
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl LoadAbort {
+    fn new(path: PathBuf) -> LoadAbort {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut list = LOAD_ABORTS.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|(p, _)| *p != path);
+        list.push((path.clone(), flag.clone()));
+        LoadAbort { path, flag }
+    }
+}
+
+impl Drop for LoadAbort {
+    fn drop(&mut self) {
+        self.flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        LOAD_ABORTS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, f)| !(*p == self.path && std::sync::Arc::ptr_eq(f, &self.flag)));
+    }
 }
 
 /// The same off the UI thread, for a file on a network drive or another slow place: the file is
@@ -169,6 +217,11 @@ impl LookWindow {
                 window.remove_window();
             }
         })];
+        // Windows' light / dark switch: the tooltips and the other toolkit widgets follow it (issue 954)
+        subs.push(cx.observe_window_appearance(window, |_: &mut Self, _, cx| {
+            crate::settings::follow_system_appearance(cx);
+            cx.notify();
+        }));
         // Who changed the size? Right after our own resize it is us (the window may settle on a
         // size a pixel or a frame off the one asked for); any other change is the user's, and
         // that size is then kept for the next files.
@@ -222,6 +275,7 @@ impl LookWindow {
         let title = file_title(&path);
         let mut v = Self {
             path,
+            other: None,
             title,
             pinned: false,
             topmost,
@@ -233,11 +287,14 @@ impl LookWindow {
             drag_from: None,
             hwnd,
             load_gen: 0,
+            fade_gen: 0,
+            last_load: None,
             _watch: None,
             _watch_task: None,
             focus,
             _hide: None,
             _loading: None,
+            _load_abort: None,
             _subs: subs,
             viewer,
             programmatic: (0.0, 0.0),
@@ -254,7 +311,15 @@ impl LookWindow {
     fn reload_viewer(&mut self, resize: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.viewer.cleanup();
         self._loading = None;
+        self._load_abort = None;
         self.busy = false;
+        // two files: the comparison reads them off the UI thread itself, wherever they are
+        if let Some(other) = &self.other {
+            let (viewer, prepared) = super::viewers::compare::open(&self.path, other, cx);
+            self.viewer = viewer;
+            self.apply(prepared, resize, window, cx);
+            return;
+        }
         if rf_win::drives::slow_to_read(&self.path) {
             self.load_in_background(resize, window, cx);
             return;
@@ -275,6 +340,8 @@ impl LookWindow {
         window.set_window_title(&self.title);
         cx.notify();
         let path = self.path.clone();
+        // (the one before, if any, is let go: its reads stop)
+        self._load_abort = Some(LoadAbort::new(path.clone()));
         self._loading = Some(cx.spawn_in(window, async move |this, cx| {
             let (mut viewer, probe) = load_viewer(path, cx).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -295,7 +362,9 @@ impl LookWindow {
         // a size the user chose stays exactly as it is (re-applying it would lose the few pixels
         // between the window's reported size and its frame)
         let keep_user_size = self.user_size.is_some() && prepared.resizable;
-        if resize && !window.is_fullscreen() && !keep_user_size {
+        let mut draw_after_resize = false;
+        // Fitting the next file would resize the maximized window itself (issue 2002).
+        if resize && !window.is_fullscreen() && !window.is_maximized() && !keep_user_size {
             let b = window.bounds();
             let cur = (f32::from(b.size.width), f32::from(b.size.height));
             // (a size the user dragged to is recorded by the bounds observer, see `new`)
@@ -311,27 +380,55 @@ impl LookWindow {
                 Some((r, _)) => Rect { x: r[0] as f32 / scale, y: r[1] as f32 / scale, w: (r[2] - r[0]) as f32 / scale, h: (r[3] - r[1]) as f32 / scale },
                 None => Rect { x: f32::from(b.origin.x), y: f32::from(b.origin.y), w: cur.0, h: cur.1 },
             };
-            let r = geometry::relocate(old, size, work);
+            // (the size is the client area's: the window's own frame is added, see `outer_for_client`)
+            let r = geometry::relocate(old, geometry::outer_for_client(size, old, cur), work);
             self.resizing_until = Some(std::time::Instant::now() + Duration::from_millis(400));
             // Not from inside this update: SetWindowPos delivers the new size at once, while the
             // app is still borrowed, and GPUI drops it ("handling resize: RefCell already
             // borrowed"); the window then grows but the content stays at the old size. A task runs
             // after the update, when the size change reaches GPUI normally.
             let (hwnd, rect, scale) = (self.hwnd, [r.x, r.y, r.w, r.h], window.scale_factor());
-            cx.spawn(async move |_, _| rf_win::look::win::set_rect(hwnd, rect, scale)).detach();
+            // The next file is drawn only once the window has its size (issue 1949: the picture
+            // was drawn at the old size and the window took the new size a frame later, so
+            // stepping through pictures of different sizes made each one jump). The frame on
+            // the screen stays until the task below has placed the window and asks for the
+            // draw. A size that does not change draws at once, as before.
+            draw_after_resize = size_changes(cur, size);
+            let next_gen = self.load_gen + 1;
+            cx.spawn_in(window, async move |this, cx| {
+                rf_win::look::win::set_rect(hwnd, rect, scale);
+                if draw_after_resize {
+                    // (a newer file stepped to meanwhile draws after its own resize, not this one)
+                    let _ = this.update(cx, |this, cx| {
+                        if this.load_gen == next_gen {
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
             self.programmatic = size;
         }
         self.title = prepared.title.into();
-        self.load(window, cx);
+        self.load(window, cx, !draw_after_resize);
     }
 
     /// Yeni dosyayı gösterir (aynı pencerede).
-    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `draw_now` is false while the window is being fitted to this file: the draw is asked
+    /// for by the resize task in `apply`, once the window has the new size (issue 1949).
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>, draw_now: bool) {
         window.set_window_title(&self.title);
         self.more_open = false;
         self.load_gen += 1;
+        let now = std::time::Instant::now();
+        if !self.last_load.is_some_and(|t| now.duration_since(t) < STEPPING) {
+            self.fade_gen += 1;
+        }
+        self.last_load = Some(now);
         self.watch(window, cx);
-        cx.notify();
+        if draw_now {
+            cx.notify();
+        }
     }
 
     /// Ayar açıksa dosya değişince yeniden yükler (klasör izlenir, dosyanın zamanı ve boyutu karşılaştırılır).
@@ -369,6 +466,16 @@ impl LookWindow {
 
     pub(crate) fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.path = path;
+        self.other = None;
+        // Another picture in the same window keeps the window as it is: stepping through a folder resized (and re-centred) it on every
+        // file, so the full screen the user had shrank to the size of the next picture.
+        self.reload_viewer(false, window, cx);
+    }
+
+    /// Shows two files side by side; the next `set_path` goes back to one.
+    pub(crate) fn set_pair(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.path = left;
+        self.other = Some(right);
         self.reload_viewer(true, window, cx);
     }
 
@@ -449,10 +556,14 @@ impl LookWindow {
 
     fn drag_out(&self) {
         let items = vec![self.path.clone()];
-        let ui_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-        unsafe {
+        #[cfg(windows)]
+        let ui_thread = unsafe {
+            let tid = windows::Win32::System::Threading::GetCurrentThreadId();
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-        }
+            tid
+        };
+        #[cfg(not(windows))]
+        let ui_thread = 0u32;
         rf_win::sta::run_drag(move |owner| {
             if let Err(e) = rf_win::dnd::drag_out(owner, ui_thread, &items) {
                 log::warn!("look drag: {e:#}");
@@ -473,35 +584,44 @@ impl LookWindow {
             .items_center()
             .justify_center()
             .rounded(theme::RADIUS_SM)
-            .when(active, |d| d.bg(p.selection))
-            .hover(|s| s.bg(p.hover))
-            .active(|s| s.bg(p.pressed))
+            // a switch that is on is filled with the accent colour and its symbol drawn in the colour made for it: the faint selection
+            // tone alone could not be told from off over a dark picture (#2382)
+            .when(active, |d| d.bg(p.accent))
+            .when(!active, |d| d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
             // The button lies on the bar's drag area, which is a caption to Windows. A press there that nobody stops goes to Windows'
             // own caption handling, which waits to see whether the window is being dragged and swallows the release: the click never
             // came (the always-on-top button could not be switched off). Stopped here, the press is the button's alone and the release
             // arrives; the rest of the bar still drags the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(Icon::new(icon).size(px(16.)))
+            .child(Icon::new(icon).size(px(16.)).when(active, |i| i.text_color(p.accent_text)))
             .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
     }
 
     /// `width`: the window's width (logical px), which the bar's own content must stay within.
-    fn render_bar(&mut self, p: &Palette, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_bar(&mut self, p: &Palette, width: f32, maximized: bool, controls: bool, cx: &mut Context<Self>) -> AnyElement {
         let show_reload = cx.global::<LookSettings>().look_show_reload;
         let run_tip: SharedString = if self.is_executable() { t!("Çalıştır").into() } else { t!("Aç").into() };
         let overlay = self.overlay_titlebar;
         let buttons = h_flex()
             .gap_0p5()
             .items_center()
-            .child(self.button("look-pin", if self.pinned { L::PinOff } else { L::Pin }, t!("Sabitle").into(), self.pinned, p).on_click(
-                cx.listener(|_, _, _, cx| {
-                    cx.defer(super::LookManager::pin_current);
-                }),
-            ))
+            .child(
+                self.button(
+                    "look-pin",
+                    if self.pinned { L::PinOff } else { L::Pin },
+                    if self.pinned { t!("Sabitlemeyi kaldır") } else { t!("Sabitle") }.into(),
+                    self.pinned,
+                    p,
+                )
+                .on_click(cx.listener(|_, _, window, cx| {
+                    let handle = window.window_handle();
+                    cx.defer(move |cx| super::LookManager::toggle_pin(handle, cx));
+                })),
+            )
             .child(self.button("look-top", L::Layers, t!("Üstte tut").into(), self.topmost, p).on_click(cx.listener(|v, _, _, cx| {
                 let on = !v.topmost;
                 v.set_topmost(on, cx);
-                // remembered for the next preview too: the choice is made here, not only in Settings (Discord, 2026-12-02)
+                // remembered for the next preview too: the choice is made here, not only in Settings
                 if cx.try_global::<super::config::LookSettings>().is_some_and(|s| s.look_topmost != on) {
                     cx.update_global::<super::config::LookSettings, _>(|s, _| {
                         s.look_topmost = on;
@@ -527,12 +647,7 @@ impl LookWindow {
                 v.more_open = !v.more_open;
                 cx.notify();
             })));
-        TitleBar::new()
-            .h(theme::TITLEBAR_H)
-            .bg(if overlay { hsla(0., 0., 0., 0.55) } else { p.titlebar_bg })
-            .border_color(gpui_kit::transparent_black())
-            .when(overlay, |b| b.text_color(white()))
-            .child(
+        let content =
                 h_flex()
                     .id("look-bar")
                     .flex_1()
@@ -556,8 +671,45 @@ impl LookWindow {
                             .when(self.busy, |d| d.child(Icon::new(L::LoaderCircle).size(px(14.)).flex_shrink_0()))
                             .child(div().flex_1().min_w_0().truncate().child(self.title.clone())),
                     )
-                    .child(buttons.flex_shrink_0()),
-            )
+                    .child(buttons.flex_shrink_0());
+        if overlay {
+            // The toolkit bar draws its window controls in the theme foreground. On this dark overlay that colour is
+            // near black in a light theme and the controls vanish (issue 2535). The overlay bar is drawn here instead
+            // with white controls. The content row stays the drag area and each control keeps its caption area.
+            return div()
+                .id("look-overlay-bar")
+                .flex()
+                .flex_row()
+                .items_center()
+                .h(theme::TITLEBAR_H)
+                .pl(px(12.))
+                .bg(hsla(0., 0., 0., 0.55))
+                .text_color(white())
+                .child(
+                    content
+                        .h_full()
+                        .window_control_area(WindowControlArea::Drag)
+                        .when(cfg!(target_os = "linux"), |d| d.on_click(|ev, window, _| if ev.click_count() >= 2 { window.zoom_window() }))
+                        .when(cfg!(target_os = "macos"), |d| d.on_click(|ev, window, _| if ev.click_count() >= 2 { window.titlebar_double_click() })),
+                )
+                .when(controls, |d| {
+                    d.child(overlay_control("look-minimize", L::WindowMinimize, WindowControlArea::Min, false))
+                        .child(overlay_control(
+                            "look-maximize",
+                            if maximized { L::WindowRestore } else { L::WindowMaximize },
+                            WindowControlArea::Max,
+                            false,
+                        ))
+                        .child(overlay_control("look-close", L::WindowClose, WindowControlArea::Close, true))
+                })
+                .into_any_element();
+        }
+        TitleBar::new()
+            .h(theme::TITLEBAR_H)
+            .bg(p.titlebar_bg)
+            .border_color(gpui_kit::transparent_black())
+            .child(content)
+            .into_any_element()
     }
 
     fn render_more(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -616,8 +768,10 @@ impl LookWindow {
             .id("look-content")
             .size_full()
             // dosyayı pencereden sürükleyip bırakma (Explorer'a, masaüstüne…)
-            .on_mouse_down(MouseButton::Left, cx.listener(|v, ev: &MouseDownEvent, _, _| {
-                v.drag_from = (v.drag_by_body && ev.click_count == 1).then_some(ev.position);
+            .on_mouse_down(MouseButton::Left, cx.listener(|v, ev: &MouseDownEvent, window, cx| {
+                // a press on text that can be selected (Markdown, an e-mail) selects it: the drag is not the file's
+                let on_text = gpui_kit::base::TextSelection::is_selectable_at(ev.position, window, cx);
+                v.drag_from = (v.drag_by_body && ev.click_count == 1 && !on_text).then_some(ev.position);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|v, _: &MouseUpEvent, _, _| v.drag_from = None))
             .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _, _| {
@@ -632,6 +786,41 @@ impl LookWindow {
             .into_any_element()
     }
 }
+
+/// One window control on the dark overlay bar: white like the title beside it (issue 2535). Windows acts on the
+/// caption area itself. Elsewhere the click does the same work the toolkit bar does.
+fn overlay_control(id: &'static str, icon: L, area: WindowControlArea, close: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .w(px(34.))
+        .h_full()
+        .flex_shrink_0()
+        .justify_center()
+        .items_center()
+        .text_color(white())
+        .hover(move |s| if close { s.bg(rgb(0xc42b1c)) } else { s.bg(hsla(0., 0., 1., 0.14)) })
+        .window_control_area(area)
+        .when(cfg!(target_os = "linux"), |d| {
+            d.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                match area {
+                    WindowControlArea::Min => window.minimize_window(),
+                    WindowControlArea::Max => window.zoom_window(),
+                    WindowControlArea::Close => window.remove_window(),
+                    WindowControlArea::Drag => {}
+                }
+            })
+        })
+        .child(Icon::new(icon).size(px(15.)))
+}
+
+/// Files shown closer together than this are a walk through the folder: the fade is not started again for each (see `fade_gen`).
+const STEPPING: Duration = Duration::from_millis(600);
 
 fn file_title(p: &std::path::Path) -> SharedString {
     let title = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned());
@@ -650,13 +839,18 @@ impl Render for LookWindow {
             div()
                 .size_full()
                 .child(content)
-                .with_animation(("look-fade", self.load_gen), Animation::new(Duration::from_millis(140)), |d, t| d.opacity(t))
+                .with_animation(("look-fade", self.fade_gen), Animation::new(Duration::from_millis(140)), |d, t| d.opacity(t))
                 .into_any_element()
         } else {
             content
         };
         let width = f32::from(window.viewport_size().width);
-        let bar = show_bar.then(|| self.render_bar(&p, width, cx).into_any_element());
+        let maximized = window.is_maximized();
+        // the same windows the toolkit bar draws controls for: not macOS with its traffic lights and not a Linux
+        // window whose frame the window manager already draws
+        let controls = !cfg!(target_os = "macos")
+            && (!cfg!(target_os = "linux") || matches!(window.window_decorations(), Decorations::Client { .. }));
+        let bar = show_bar.then(|| self.render_bar(&p, width, maximized, controls, cx));
         let more = self.more_open.then(|| self.render_more(&p, cx).into_any_element());
         div()
             .id("look-root")
@@ -668,6 +862,9 @@ impl Render for LookWindow {
             .text_color(p.text)
             .when(!overlay, |d| d.bg(p.window_bg))
             .when_some(cx.global::<LookSettings>().look_backdrop_color, |d, c| d.bg(rgb(c)))
+            // where the window's text selection lives: without it, text the toolkit draws as selectable cannot be selected (the
+            // file manager's windows have it from the toolkit's Root, which this window does not use)
+            .child(gpui_kit::base::TextSelectionLayer)
             .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, window, cx| v.pointer_moved(ev.position, window, cx)))
             .on_key_down(cx.listener(|v, ev: &KeyDownEvent, window, cx| {
                 let k = ev.keystroke.key.as_str();
@@ -675,6 +872,20 @@ impl Render for LookWindow {
                 if m.control || m.alt || m.shift || m.platform {
                     if v.viewer.on_key(k, m, window, cx) {
                         cx.notify();
+                    } else if k == "w" && m.control && !m.alt && !m.shift && !m.platform {
+                        // Ctrl+W closes what is being looked at, as in a browser or an image viewer (issue 2292)
+                        window.remove_window();
+                    } else if k == "c" && m.control && !m.alt && !m.shift && !m.platform {
+                        // Ctrl+C copies what is selected in the text the toolkit draws (Markdown, an e-mail); the toolkit's own Ctrl+C
+                        // works only while that text has the keyboard focus, which this window's own focus can take back (when it comes to the
+                        // front, for one)
+                        use gpui_kit::base::TextSelection;
+                        if TextSelection::has_selection(window, cx) {
+                            let text = TextSelection::selected_text(window, cx);
+                            if !text.is_empty() {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            }
+                        }
                     }
                     return;
                 }
@@ -718,12 +929,14 @@ impl Render for LookWindow {
                 }
             })
             .when_some(more, |d, m| d.child(m))
+            // (a question asked over this window, such as whether a document's link to a program should open)
+            .children(crate::prompt::current(window, cx))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BAR_AWAY_LOOKS, BarAway, should_reload};
+    use super::{BAR_AWAY_LOOKS, BarAway, should_reload, size_changes};
 
     #[test]
     fn the_bar_goes_after_the_pointer_was_away_a_few_looks_in_a_row() {
@@ -750,6 +963,14 @@ mod tests {
     }
 
     #[test]
+    fn a_new_picture_size_is_seen_and_a_settling_frame_is_not() {
+        assert!(size_changes((800.0, 600.0), (600.0, 800.0)), "the next picture is taller than it is wide");
+        assert!(size_changes((800.0, 600.0), (800.0, 603.0)));
+        assert!(!size_changes((800.0, 600.0), (802.0, 598.0)), "the window settling on the size it was asked for");
+        assert!(!size_changes((800.0, 600.0), (800.0, 600.0)));
+    }
+
+    #[test]
     fn deleted_or_restored_file_always_reloads() {
         // dosya silindi: ayar kapalı olsa da Bilgi kartına geçilir
         assert!(should_reload(false, true, false, true));
@@ -761,4 +982,26 @@ mod tests {
         // klasörde başka bir dosya değişti
         assert!(!should_reload(true, true, true, false));
     }
+}
+
+/// `gpui_kit::open_window` the way it was before kit 1.0, for the windows the program needs at once (the window exists when this
+/// returns). Kit 1.0 opens windows through a task that resolves a tick later; callers that use the handle in the same breath (they
+/// set the window up, or return it) are not written for that yet. They go through `App::open_window_sync`, which rf-gpui makes public.
+pub(crate) fn open_root_window_now<V: gpui_kit::Render>(
+    options: gpui_kit::WindowOptions,
+    cx: &mut gpui_kit::App,
+    build: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::App) -> gpui_kit::Entity<V> + 'static,
+) -> anyhow::Result<(gpui_kit::AnyWindowHandle, gpui_kit::Entity<V>)> {
+    use gpui_kit::AppContext as _;
+    let built = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let window = cx.open_window_sync(options, {
+        let built = built.clone();
+        move |window, cx| {
+            let view = build(window, cx);
+            *built.borrow_mut() = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        }
+    })?;
+    let view = built.borrow_mut().take().expect("open_window ran its build closure");
+    Ok((window.into(), view))
 }

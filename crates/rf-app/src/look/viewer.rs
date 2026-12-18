@@ -170,6 +170,8 @@ mod tests {
         assert_eq!(pick(&probe("a.zip", b"PK\x03\x04")).name(), "archive");
         // office files are zips, a database is known by its first bytes; HTML is drawn, not listed
         assert_eq!(pick(&probe("rapor.docx", b"PK\x03\x04")).name(), "document");
+        // (a UYAP document is a zip too: it is read as a document, not listed as an archive)
+        assert_eq!(pick(&probe("dilekce.udf", b"PK\x03\x04")).name(), "document");
         assert_eq!(pick(&probe("tablo.xlsx", b"PK\x03\x04")).name(), "document");
         assert_eq!(pick(&probe("veri.db", b"SQLite format 3\0")).name(), "document");
         assert_eq!(pick(&probe("sayfa.html", b"<!doctype html>")).name(), "document");
@@ -178,6 +180,11 @@ mod tests {
         assert_eq!(pick(&probe("setup.exe", b"MZ\x90\0\x03\0\0\0")).name(), "info");
         assert_eq!(pick(&probe("notlar.unknownext", b"metin")).name(), "text");
         assert_eq!(pick(&probe("klip.mp4", b"\0\0\0\x18ftypmp42")).name(), "video");
+        // more table and Markdown extensions, notebooks, font collections
+        assert_eq!(pick(&probe("veri.psv", b"a|b\n1|2\n")).name(), "csv");
+        assert_eq!(pick(&probe("analiz.qmd", b"# Title\n")).name(), "markdown");
+        assert_eq!(pick(&probe("defter.ipynb", b"{\"cells\": []}")).name(), "markdown");
+        assert_eq!(pick(&probe("yazi.otc", b"ttcf\0\x02\0\0")).name(), "font");
         assert_eq!(pick(&probe("rapor.pdf", b"%PDF-1.7\n")).name(), "pdf");
         // a PDF with the wrong extension is still a PDF
         assert_eq!(pick(&probe("rapor.dat", b"%PDF-1.4\n")).name(), "pdf");

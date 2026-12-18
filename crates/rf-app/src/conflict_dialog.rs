@@ -42,7 +42,18 @@ impl Global for Host {}
 /// reply can be answered by something else too (the strip or card of the Status Center):
 /// whoever takes it first answers, and the other finds it gone.
 pub fn show_shared(list: Vec<Conflict>, reply: Rc<RefCell<Option<Reply>>>, window: Option<AnyWindowHandle>, cx: &mut App) {
-    let target = window.or_else(|| cx.active_window()).or_else(|| cx.windows().first().copied());
+    let main_wins = crate::workspace::main_windows(cx);
+    let cover_ids = crate::shell::cover::window_ids(cx);
+    let can_render = |w: AnyWindowHandle| main_wins.contains(&w) || cover_ids.contains(&w.window_id());
+    let cover_win = || cx.windows().into_iter().find(|w| cover_ids.contains(&w.window_id()));
+    let target = window
+        .filter(|w| can_render(*w))
+        .or_else(|| cx.active_window().filter(|w| can_render(*w)))
+        .or_else(|| main_wins.into_iter().next())
+        .or_else(cover_win)
+        .or(window)
+        .or_else(|| cx.active_window())
+        .or_else(|| cx.windows().first().copied());
     let Some(target) = target else {
         if let Some(r) = reply.borrow_mut().take() {
             let _ = r.send(Some(vec![Resolve::KeepBoth; list.len()]));
@@ -51,6 +62,7 @@ pub fn show_shared(list: Vec<Conflict>, reply: Rc<RefCell<Option<Reply>>>, windo
     };
     let r2 = reply.clone();
     let shown = target.update(cx, move |_, window, cx| {
+        crate::hover_tip::dismiss(cx);
         // one at a time: an older question still open is answered "cancel"
         if let Some(Some((_, old, _))) = cx.try_global::<Host>().map(|h| h.0.clone()) {
             old.update(cx, |v, _| v.send(None));
@@ -59,7 +71,12 @@ pub fn show_shared(list: Vec<Conflict>, reply: Rc<RefCell<Option<Reply>>>, windo
         let n = list.len();
         let view = cx.new(|cx| ConflictView { list, choice: vec![Resolve::KeepBoth; n], each: false, hl: 0, reply: r2, focus: cx.focus_handle() });
         window.focus(&view.read(cx).focus.clone(), cx);
-        window.activate_window();
+        let hwnd = crate::look::window::hwnd_of(window);
+        if rf_win::desktop::cover::is_cover(hwnd) {
+            rf_win::desktop::cover::activate(hwnd);
+        } else {
+            window.activate_window();
+        }
         cx.set_global(Host(Some((window.window_handle(), view, restore))));
         window.refresh();
     });
@@ -139,7 +156,7 @@ impl ConflictView {
     }
 
     fn pick_big(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        match BIG[ix].0 {
+        match BIG[ix].0.clone() {
             Some(r) => self.all(r, window, cx),
             None => {
                 self.each = true;
@@ -181,9 +198,10 @@ impl Drop for ConflictView {
     }
 }
 
-fn label(r: Resolve) -> &'static str {
+fn label(r: &Resolve) -> &'static str {
     match r {
-        Resolve::KeepBoth => t!("İkisini de tut"),
+        // (given on the strip only, for one item; it is not one of this list's choices)
+        Resolve::KeepBoth | Resolve::As(_) => t!("İkisini de tut"),
         Resolve::Replace => t!("Değiştir"),
         Resolve::Skip => t!("Atla"),
     }
@@ -225,8 +243,8 @@ impl ConflictView {
                 (Some(Resolve::Replace), false) => (t!("Dosyaları değiştir"), t!("Gelenler, hedeftekilerin yerine geçer")),
                 (Some(Resolve::Skip), true) => (t!("Bu dosyayı atla"), t!("Hedefteki olduğu gibi kalır")),
                 (Some(Resolve::Skip), false) => (t!("Bu dosyaları atla"), t!("Hedeftekiler olduğu gibi kalır")),
-                (Some(Resolve::KeepBoth), true) => (t!("İkisini de tut"), t!("Gelen dosya \"(2)\" gibi yeni bir adla eklenir")),
-                (Some(Resolve::KeepBoth), false) => (t!("İkisini de tut"), t!("Gelenler \"(2)\" gibi yeni adlarla eklenir")),
+                (Some(Resolve::KeepBoth | Resolve::As(_)), true) => (t!("İkisini de tut"), t!("Gelen dosya \"(2)\" gibi yeni bir adla eklenir")),
+                (Some(Resolve::KeepBoth | Resolve::As(_)), false) => (t!("İkisini de tut"), t!("Gelenler \"(2)\" gibi yeni adlarla eklenir")),
                 (None, _) => (t!("Her dosya için seç…"), t!("Boyutları ve tarihleri karşılaştırarak")),
             }
         };
@@ -236,7 +254,7 @@ impl ConflictView {
             if r.is_none() && one {
                 continue;
             }
-            let (title, desc) = text(*r);
+            let (title, desc) = text(r.clone());
             let on = ix == self.hl;
             col = col.child(
                 h_flex()
@@ -282,7 +300,7 @@ impl ConflictView {
             let name = c.src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let (src_newer, dst_newer) = newer_flags(c);
             let options: Vec<Resolve> = if c.mismatched() { vec![Resolve::KeepBoth, Resolve::Skip] } else { vec![Resolve::KeepBoth, Resolve::Replace, Resolve::Skip] };
-            let current = self.choice[i];
+            let current = self.choice[i].clone();
             let me2 = me.clone();
             rows = rows.child(
                 h_flex()
@@ -302,14 +320,15 @@ impl ConflictView {
                             .child(side(p, t!("Gelen"), c.src_size, c.src_dir, c.src_time, src_newer))
                             .child(side(p, t!("Hedefte"), c.dst_size, c.dst_dir, c.dst_time, dst_newer)),
                     )
-                    .child(div().w(px(170.)).flex_shrink_0().child(select_box(SharedString::from(format!("conflict-{i}")), p, label(current), move |_| {
+                    .child(div().w(px(170.)).flex_shrink_0().child(select_box(SharedString::from(format!("conflict-{i}")), p, label(&current), move |_| {
                         options
                             .iter()
-                            .map(|&r| {
+                            .map(|r| {
                                 let me3 = me2.clone();
-                                Choice::new(label(r), r == current, move |_, cx| {
+                                let r = r.clone();
+                                Choice::new(label(&r), r == current, move |_, cx| {
                                     me3.update(cx, |v, cx| {
-                                        v.choice[i] = r;
+                                        v.choice[i] = r.clone();
                                         cx.notify();
                                     })
                                 })
@@ -339,8 +358,10 @@ fn button(p: &Palette, id: &'static str, text: &'static str, primary: bool) -> S
         .cursor_pointer()
         .bg(if primary { p.accent } else { p.hover })
         .text_color(if primary { p.accent_text } else { p.text })
+        .when(primary, |d| d.border_2().border_color(transparent_black()))
         .when(!primary, |d| d.border_1().border_color(p.border))
-        .hover(|s| s.opacity(0.9))
+        .when(primary, |d| d.hover(|s| p.dialog_primary_hover(s)).active(|s| s.bg(p.dialog_colored_button(p.accent, true))))
+        .when(!primary, |d| d.hover(|s| s.bg(p.dialog_button_hover())).active(|s| s.bg(p.dialog_button_pressed())))
         .child(text)
 }
 
@@ -423,6 +444,7 @@ impl Render for ConflictView {
             .items_center()
             .justify_center()
             .bg(hsla(0., 0., 0., 0.35))
+            .occlude()
             .track_focus(&self.focus)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|v, ev: &KeyDownEvent, window, cx| v.on_key(ev, window, cx)))

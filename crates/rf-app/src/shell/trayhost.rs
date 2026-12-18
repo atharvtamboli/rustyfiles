@@ -66,12 +66,14 @@ pub fn visible_from(value: Option<&str>) -> bool {
     value.map(str::trim) == Some("1")
 }
 
-/// The packing named by [`ENV_RECT_PACKING`]; anything else is "not answered" (the careful default).
+/// The packing named by [`ENV_RECT_PACKING`]: shell32's own reading unless another one is named, or "off" to leave the queries to
+/// Explorer (issue 1424).
 pub fn rect_packing_from(value: Option<&str>) -> Option<RectPacking> {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("axes") => Some(RectPacking::Axes),
         Some("corners") => Some(RectPacking::Corners),
-        _ => None,
+        Some("off") => None,
+        _ => Some(RectPacking::OriginSize),
     }
 }
 
@@ -136,6 +138,8 @@ impl Global for TrayGlobal {}
 
 /// The settings file was (re)read, or the host started: brings the tray host in line with the setting. Cheap when nothing changed.
 pub fn on_settings(cx: &mut App) {
+    // (read by the tray host's window on its next tick: it names its own taskband window only while this is on)
+    rf_win::dock::badges::set_enabled(cx.try_global::<Settings>().is_some_and(|s| s.dock_app_badges));
     let want = cx.try_global::<Settings>().is_some_and(wanted);
     match decide(want, cx.has_global::<TrayGlobal>()) {
         Action::Start => start(cx),
@@ -212,8 +216,9 @@ fn spawn_reporter(view: TrayView, quit: crossbeam_channel::Receiver<()>, log_onl
                 Some(StallEvent::Stalled { secs }) => {
                     log::error!("tray host: the host thread has not ticked for {secs} s (stuck or very busy); its window can only go when it does or the process ends");
                 }
-                Some(StallEvent::Recovered) => {
-                    log::info!("tray host: the host thread ticks again");
+                Some(StallEvent::Recovered { secs }) => {
+                    // a warning so the default log shows the recovery beside the stall line (issue 2398)
+                    log::warn!("tray host: the host thread ticks again after {secs} s");
                 }
                 None => {}
             }
@@ -260,15 +265,17 @@ mod tests {
     fn the_packing_is_named_or_not_answered() {
         assert_eq!(rect_packing_from(Some("axes")), Some(RectPacking::Axes));
         assert_eq!(rect_packing_from(Some(" Corners ")), Some(RectPacking::Corners));
-        assert_eq!(rect_packing_from(Some("")), None);
-        assert_eq!(rect_packing_from(Some("1")), None);
-        assert_eq!(rect_packing_from(None), None);
+        assert_eq!(rect_packing_from(Some(" OFF ")), None);
+        assert_eq!(rect_packing_from(Some("")), Some(RectPacking::OriginSize));
+        assert_eq!(rect_packing_from(Some("1")), Some(RectPacking::OriginSize));
+        assert_eq!(rect_packing_from(None), Some(RectPacking::OriginSize));
     }
 
     #[test]
     fn the_default_configuration_is_the_careful_one() {
         let c = config_from(None, None, None, None);
-        assert!(!c.log_only && !c.visible && c.rect_packing.is_none());
+        assert!(!c.log_only && !c.visible);
+        assert_eq!(c.rect_packing, Some(RectPacking::OriginSize));
         assert!(c.broadcast_on_start, "the default asks programs to add their icons again, as the model needs");
         let c = config_from(Some("1"), Some("axes"), None, Some("1"));
         assert!(c.log_only);

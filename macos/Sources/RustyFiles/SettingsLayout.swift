@@ -11,6 +11,13 @@ extension AppSettings {
     }
 
     /// One layout and sort for every folder (on), or each folder remembers its own.
+    /// ⌘ with the wheel steps through the layouts, ⌘⇧ through the sizes of the one shown
+    /// (Windows' ctrl_wheel_layouts); off: it zooms.
+    static var wheelLayouts: Bool {
+        get { d.bool(forKey: "wheelLayouts") }
+        set { store(newValue, "wheelLayouts") }
+    }
+
     static var syncLayout: Bool {
         get { d.object(forKey: "syncLayout") == nil ? true : d.bool(forKey: "syncLayout") }
         set { store(newValue, "syncLayout") }
@@ -19,7 +26,12 @@ extension AppSettings {
     /// Folders that are mostly pictures and videos open as tiles.
     static var adaptiveLayout: Bool {
         get { d.bool(forKey: "adaptiveLayout") }
-        set { store(newValue, "adaptiveLayout") }
+        set {
+            // Turning Adaptive on hands the choice back to it: views picked by hand
+            // under an earlier Adaptive spell no longer hold their folders (#3689).
+            if newValue { AdaptiveManualViews.clear() }
+            store(newValue, "adaptiveLayout")
+        }
     }
 
     enum GroupBy: String, CaseIterable {
@@ -101,9 +113,36 @@ enum FolderLayouts {
     }
 }
 
+/// Views picked by hand while Adaptive is on (#3689): Adaptive chooses a folder's view
+/// only until the user picks one there. Turning Adaptive on again clears these.
+@MainActor
+enum AdaptiveManualViews {
+    private static let key = "adaptiveManualViews"
+
+    static func get(_ url: URL) -> ViewMode? {
+        (UserDefaults.standard.dictionary(forKey: key)?[url.standardizedFileURL.path] as? String)
+            .flatMap(ViewMode.init(rawValue:))
+    }
+
+    static func set(_ url: URL, _ view: ViewMode) {
+        var all = UserDefaults.standard.dictionary(forKey: key) ?? [:]
+        all[url.standardizedFileURL.path] = view.rawValue
+        // kept to the last 2000 folders
+        if all.count > 2000, let some = all.keys.first { all.removeValue(forKey: some) }
+        UserDefaults.standard.set(all, forKey: key)
+    }
+
+    static func clear() { UserDefaults.standard.removeObject(forKey: key) }
+}
+
 extension SettingsContent {
     static func layoutRows() -> [SettingsRow] {
         var rows: [SettingsRow] = [
+            .card(
+                title: String(localized: "⌘+wheel changes the layout"),
+                detail: String(localized: "When on, ⌘+wheel steps through the layouts and ⌘⇧+wheel through the sizes of the one shown. When off, it zooms."),
+                icon: "mouse-pointer",
+                control: .toggle(get: { AppSettings.wheelLayouts }, set: { AppSettings.wheelLayouts = $0 })),
             .card(
                 title: String(localized: "Same layout and sort in every folder"),
                 detail: String(localized: "Off: each folder remembers its own layout, sort and grouping."), icon: "folder-sync",
@@ -199,9 +238,9 @@ enum Grouping {
 enum GitStatus {
     /// nil when the folder is not in a Git work tree.
     static func read(_ dir: URL) -> [String: String]? {
-        guard GitRepo.repoRoot(dir) != nil, FileManager.default.isExecutableFile(atPath: "/usr/bin/git") else { return nil }
+        guard GitRepo.repoRoot(dir) != nil, FileManager.default.isExecutableFile(atPath: AppSettings.gitProgram) else { return nil }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        p.executableURL = URL(fileURLWithPath: AppSettings.gitProgram)
         p.arguments = ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--", "."]
         p.currentDirectoryURL = dir
         let out = Pipe()
@@ -236,7 +275,7 @@ enum GitStatus {
 
     private static func gitPrefix(_ dir: URL) -> String {
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        p.executableURL = URL(fileURLWithPath: AppSettings.gitProgram)
         p.arguments = ["rev-parse", "--show-prefix"]
         p.currentDirectoryURL = dir
         let out = Pipe()

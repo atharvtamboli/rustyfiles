@@ -28,7 +28,12 @@ use crate::wide::wide;
 
 const QUERY2W: usize = 18;
 const MATCHDIACRITICS: u32 = 0x10;
+const MATCHPATH: u32 = 0x04;
 const MATCHCASE: u32 = 0x01;
+const SORT_NAME_ASCENDING: u32 = 1;
+const SORT_PATH_ASCENDING: u32 = 3;
+const ITEM_FOLDER: u32 = 0x01;
+const ITEM_DRIVE: u32 = 0x02;
 const REQUEST_NAME: u32 = 0x01;
 const REQUEST_PATH: u32 = 0x02;
 const REQUEST_FULL_PATH_AND_NAME: u32 = 0x04;
@@ -98,12 +103,21 @@ static QUERY: Mutex<u32> = Mutex::new(0);
 
 extern "system" fn receiver_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_COPYDATA {
+        if lparam.0 == 0 {
+            return LRESULT(0);
+        }
         let cds = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
         let mut awaited = AWAITED.lock();
         if let Some((id, tx)) = awaited.as_ref()
             && *id == cds.dwData
         {
-            let bytes = unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize) }.to_vec();
+            const MAX_COPYDATA: usize = 64 * 1024 * 1024;
+            let len = cds.cbData as usize;
+            let bytes = if cds.lpData.is_null() || len == 0 || len > MAX_COPYDATA {
+                Vec::new()
+            } else {
+                unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, len) }.to_vec()
+            };
             let _ = tx.send(bytes);
             *awaited = None;
         }
@@ -147,14 +161,19 @@ fn receiver() -> Option<isize> {
     })
 }
 
-/// One folder found by a query: its full path and its size in bytes.
+/// One item found by a query: its name or full path, folder flag, and optional size in bytes.
 struct Found {
     name: String,
+    dir: bool,
     size: Option<u64>,
 }
 
 /// Runs `search` and returns each result's name (as `request` asks: the name, or the full path) and size.
 fn query(search: &str, request: u32, match_case: bool) -> anyhow::Result<Vec<Found>> {
+    query_with(search, request, MATCHDIACRITICS | if match_case { MATCHCASE } else { 0 }, u32::MAX, SORT_NAME_ASCENDING)
+}
+
+fn query_with(search: &str, request: u32, search_flags: u32, max_results: u32, sort_type: u32) -> anyhow::Result<Vec<Found>> {
     let everything = everything_window().ok_or_else(|| anyhow::anyhow!("Everything is not running"))?;
     let reply_to = receiver().ok_or_else(|| anyhow::anyhow!("no window for Everything's reply"))?;
     let mut serial = QUERY.lock();
@@ -165,11 +184,11 @@ fn query(search: &str, request: u32, match_case: bool) -> anyhow::Result<Vec<Fou
     let header: [u32; 7] = [
         reply_to as u32,                                                        // reply_hwnd
         id as u32,                                                              // reply_copydata_message
-        MATCHDIACRITICS | if match_case { MATCHCASE } else { 0 },               // search_flags
+        search_flags,                                                           // search_flags
         0,                                                                      // offset
-        u32::MAX,                                                               // max_results
+        max_results,                                                            // max_results
         request,                                                                // request_flags
-        1,                                                                      // sort_type: name ascending
+        sort_type,                                                              // sort_type
     ];
     let mut buf: Vec<u8> = Vec::with_capacity(28 + text.len() * 2);
     for v in header {
@@ -205,20 +224,34 @@ fn query(search: &str, request: u32, match_case: bool) -> anyhow::Result<Vec<Fou
 /// Reads an `EVERYTHING_IPC_LIST2` reply: the header (5 DWORDs), the items (flags, offset of their data), and for each item its
 /// data in the order of the request's flags (texts: a DWORD length, then that many UTF-16 units and a terminating 0).
 fn parse(b: &[u8]) -> anyhow::Result<Vec<Found>> {
+    if b.len() < 20 {
+        anyhow::bail!("short reply");
+    }
     let u32_at = |o: usize| -> anyhow::Result<u32> {
-        b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap())).ok_or_else(|| anyhow::anyhow!("short reply"))
+        let end = o.checked_add(4).ok_or_else(|| anyhow::anyhow!("short reply"))?;
+        b.get(o..end).map(|s| u32::from_le_bytes(s.try_into().unwrap())).ok_or_else(|| anyhow::anyhow!("short reply"))
     };
     let numitems = u32_at(4)? as usize;
+    let max_items = (b.len() - 20) / 8;
+    if numitems > max_items {
+        anyhow::bail!("short reply");
+    }
     let request = u32_at(12)?;
     let mut out = Vec::with_capacity(numitems);
     for i in 0..numitems {
+        let item_flags = u32_at(20 + i * 8)?;
+        let dir = item_flags & (ITEM_FOLDER | ITEM_DRIVE) != 0;
         let mut p = u32_at(20 + i * 8 + 4)? as usize;
         let mut name = String::new();
         let text = |p: &mut usize| -> anyhow::Result<String> {
             let len = u32_at(*p)? as usize;
-            let s = b.get(*p + 4..*p + 4 + len * 2).ok_or_else(|| anyhow::anyhow!("short reply"))?;
+            let start = p.checked_add(4).ok_or_else(|| anyhow::anyhow!("short reply"))?;
+            let byte_len = len.checked_mul(2).ok_or_else(|| anyhow::anyhow!("short reply"))?;
+            let end = start.checked_add(byte_len).ok_or_else(|| anyhow::anyhow!("short reply"))?;
+            let next = end.checked_add(2).ok_or_else(|| anyhow::anyhow!("short reply"))?;
+            let s = b.get(start..end).ok_or_else(|| anyhow::anyhow!("short reply"))?;
             let units: Vec<u16> = s.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            *p += 4 + (len + 1) * 2;
+            *p = next;
             Ok(String::from_utf16_lossy(&units))
         };
         if request & REQUEST_NAME != 0 {
@@ -241,7 +274,7 @@ fn parse(b: &[u8]) -> anyhow::Result<Vec<Found>> {
         } else {
             None
         };
-        out.push(Found { name, size });
+        out.push(Found { name, dir, size });
     }
     Ok(out)
 }
@@ -299,4 +332,113 @@ pub fn folder_sizes(dirs: &[PathBuf]) -> HashMap<PathBuf, u64> {
         t0.elapsed().as_millis()
     );
     out
+}
+
+/// Builds an Everything search expression and flags for `pattern` (pure).
+/// For multi-word queries (`"ai rustyfiles"`), earlier words match anywhere in the path (`path:ai`)
+/// while the last word matches the item's own name (`rustyfiles`), avoiding descendant floods like `.git\objects\*`.
+fn build_search_expr(pattern: &str, dirs_only: bool) -> (String, u32) {
+    let trimmed = pattern.trim();
+    let has_path_sep = trimmed.contains(['\\', '/']);
+    let has_operator = trimmed.contains([':', '"', '|', '!']);
+    let mut parts: Vec<String> = Vec::new();
+    if dirs_only {
+        parts.push("folder:".to_string());
+    }
+    if has_path_sep || has_operator {
+        parts.push(trimmed.to_string());
+        return (parts.join(" "), MATCHDIACRITICS | if has_path_sep { MATCHPATH } else { 0 });
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() >= 2 {
+        let (parents, leaf) = words.split_at(words.len() - 1);
+        for w in parents {
+            parts.push(format!("path:{w}"));
+        }
+        parts.push(leaf[0].to_string());
+        (parts.join(" "), MATCHDIACRITICS)
+    } else {
+        parts.push(trimmed.to_string());
+        (parts.join(" "), MATCHDIACRITICS)
+    }
+}
+
+/// Searches Everything for files and folders matching `pattern` (blocking: call off the UI thread).
+/// Multi-word queries match earlier words against the parent path and the last word against the name,
+/// falling back to full-path matching if the reverse order yields no hits.
+pub fn search(pattern: &str, dirs_only: bool, max: usize) -> Vec<(PathBuf, bool)> {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() || max == 0 || !available() {
+        return Vec::new();
+    }
+    let cap = max.min(500) as u32;
+    let (expr, flags) = build_search_expr(trimmed, dirs_only);
+    let mut out = match query_with(&expr, REQUEST_FULL_PATH_AND_NAME, flags, cap, SORT_PATH_ASCENDING) {
+        Ok(found) => found.into_iter().filter(|f| !f.name.is_empty()).map(|f| (PathBuf::from(f.name), f.dir)).collect::<Vec<_>>(),
+        Err(e) => {
+            log::debug!("Everything search: {e:#}");
+            Vec::new()
+        }
+    };
+    // If multi-word `path:w1 last` found nothing (e.g. user typed leaf first, parent second), retry with MATCHPATH.
+    if out.is_empty() && trimmed.contains(char::is_whitespace) && !trimmed.contains([':', '"', '|', '!']) {
+        let fallback = if dirs_only { format!("folder: {trimmed}") } else { trimmed.to_string() };
+        if let Ok(found) = query_with(&fallback, REQUEST_FULL_PATH_AND_NAME, MATCHDIACRITICS | MATCHPATH, cap, SORT_PATH_ASCENDING) {
+            out = found.into_iter().filter(|f| !f.name.is_empty()).map(|f| (PathBuf::from(f.name), f.dir)).collect();
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rejects_oversized_numitems_without_oom() {
+        let mut buf = vec![0u8; 20];
+        buf[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse(&buf).is_err());
+    }
+
+    #[test]
+    fn parse_rejects_overflowing_text_len() {
+        let mut buf = vec![0u8; 32];
+        buf[4..8].copy_from_slice(&1u32.to_le_bytes());
+        buf[12..16].copy_from_slice(&REQUEST_NAME.to_le_bytes());
+        buf[24..28].copy_from_slice(&28u32.to_le_bytes());
+        buf[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse(&buf).is_err());
+    }
+
+    #[test]
+    fn parse_valid_reply() {
+        let mut buf = vec![0u8; 28];
+        buf[4..8].copy_from_slice(&1u32.to_le_bytes());
+        buf[12..16].copy_from_slice(&(REQUEST_NAME | REQUEST_SIZE).to_le_bytes());
+        buf[20..24].copy_from_slice(&ITEM_FOLDER.to_le_bytes());
+        let data_off = buf.len() as u32;
+        buf[24..28].copy_from_slice(&data_off.to_le_bytes());
+        // text: len=2 ("hi"), UTF-16LE + NUL
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&(b'h' as u16).to_le_bytes());
+        buf.extend_from_slice(&(b'i' as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        // size: 42
+        buf.extend_from_slice(&42i64.to_le_bytes());
+
+        let found = parse(&buf).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "hi");
+        assert!(found[0].dir);
+        assert_eq!(found[0].size, Some(42));
+    }
+
+    #[test]
+    fn build_search_expr_scopes_parent_words_to_path_and_last_word_to_name() {
+        assert_eq!(build_search_expr("ai rustyfiles", false), ("path:ai rustyfiles".into(), MATCHDIACRITICS));
+        assert_eq!(build_search_expr("ai rustyfiles", true), ("folder: path:ai rustyfiles".into(), MATCHDIACRITICS));
+        assert_eq!(build_search_expr("rustyfiles", false), ("rustyfiles".into(), MATCHDIACRITICS));
+        assert_eq!(build_search_expr(r"ai\rustyfiles", false), (r"ai\rustyfiles".into(), MATCHDIACRITICS | MATCHPATH));
+    }
 }

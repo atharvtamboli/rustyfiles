@@ -13,6 +13,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::glass_watch::{self, PopupGlass};
+#[cfg(target_os = "linux")]
+use crate::gpui_platform_windows;
 use crate::theme::Palette;
 
 /// Builds the flyout content on every frame (so it always shows the current state).
@@ -42,7 +44,7 @@ pub fn is_open(cx: &App) -> bool {
 /// Closes the open flyout, if any.
 pub fn close(cx: &mut App) {
     if let Some(w) = host(cx).window.take() {
-        gpui_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
+        gpui_platform_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
         let _ = w.update(cx, |_, window, _| window.remove_window());
     }
 }
@@ -74,7 +76,7 @@ pub fn toggle(key: &'static str, pos: Point<Pixels>, width: f32, body: Body, exp
     // Settings › Appearance › the popup menus' material, when it is not Automatic: this flyout follows it as the menus do (issue
     // 380); an opaque one is drawn as the Explorer look's card
     let material = cx.global::<crate::settings::Settings>().menu_material;
-    let chosen = material.for_panel(crate::glass::liquid(crate::look::window::hwnd_of(owner)), explorer_style, crate::settings::materials_available());
+    let chosen = material.for_panel(crate::glass::liquid(crate::look::window::hwnd_of(owner)), explorer_style, crate::settings::materials_available(), crate::settings::glass_available());
     let (liquid, explorer_style, backdrop) = match chosen {
         Some((liquid, bg, opaque)) => (liquid, opaque, bg),
         None => (liquid, explorer_style, if explorer_style { WindowBackgroundAppearance::Opaque } else { crate::theme::popup_material(liquid) }),
@@ -93,8 +95,8 @@ pub fn toggle(key: &'static str, pos: Point<Pixels>, width: f32, body: Body, exp
         ..Default::default()
     };
     // the app window keeps its active look (Mica, caption) while the flyout has focus
-    gpui_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
-    let r = cx.open_window(opts, move |w, cx| {
+    gpui_platform_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
+    let r = cx.open_window_sync(opts, move |w, cx| {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         if let Ok(h) = w.window_handle() {
             if let RawWindowHandle::Win32(h) = h.as_raw() {
@@ -111,7 +113,7 @@ pub fn toggle(key: &'static str, pos: Point<Pixels>, width: f32, body: Body, exp
             h.key = key;
         }
         Err(e) => {
-            gpui_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
+            gpui_platform_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
             log::warn!("flyout: {e:#}")
         }
     }
@@ -140,10 +142,8 @@ impl FlyoutView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subs = vec![cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if window.is_window_active() {
-                return;
-            }
+        // (not while a screenshot is being taken: see `fluent_menu::observe_lost`)
+        let subs = vec![crate::fluent_menu::observe_lost(window, cx, |this: &mut Self, _, cx| {
             let key = this.key;
             cx.defer(move |cx| {
                 let h = host(cx);
@@ -174,10 +174,13 @@ impl Render for FlyoutView {
             .when(self.explorer_style, |d| d.rounded(crate::theme::RADIUS).bg(p.card_bg).border_1().border_color(p.border).shadow_lg())
             .when(!self.explorer_style, |d| d.when_some(fill, |d, f| d.bg(f)))
             .track_focus(&self.focus)
+            // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
+            .font_family(gpui_kit::component::theme::Theme::global(cx).font_family.clone())
             .text_color(p.text)
             .on_key_down(|ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" {
-                    close(cx);
+                    // Deferred: a window can't be removed while it is being updated.
+                    cx.defer(close);
                 }
             })
             .child(

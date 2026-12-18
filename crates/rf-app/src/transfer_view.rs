@@ -65,12 +65,12 @@ pub(crate) fn surface(mode: TransferProgress, status_bar_on: bool, picker: bool)
     }
 }
 
-/// Whether a conflict question opens its dialog at once. With a strip or a card the question
-/// is on them, and the dialog (whose backdrop would cover them) opens only from "Seç…". With
-/// the Status Center only there is nothing else to ask on, and with no window at all the
-/// dialog's code answers for itself.
-pub(crate) fn question_in_dialog(mode: TransferProgress, any_window: bool) -> bool {
-    mode == TransferProgress::StatusCenter || !any_window
+/// Whether a conflict question opens its dialog at once. With a strip or a card in the
+/// window the work started from the question is on them. The dialog opens only from the
+/// choose button there. Work started on the desktop has no strip or card to ask on. The
+/// same holds for the Status Center setting and for work with no asking window at all.
+pub(crate) fn question_in_dialog(mode: TransferProgress, asking_window: bool) -> bool {
+    mode == TransferProgress::StatusCenter || !asking_window
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -282,12 +282,20 @@ fn answer_buttons(ops: &Entity<Ops>, p: &Palette, v: &OpView) -> Vec<AnyElement>
     let id = v.id;
     let ans = |name: &'static str, label: &'static str, r: Resolve, primary: bool| {
         let ops = ops.clone();
-        text_button((name, id as usize), p, label, primary, move |_, cx| ops.update(cx, |o, cx| o.answer(id, r, cx)))
+        text_button((name, id as usize), p, label, primary, move |_, cx| ops.update(cx, |o, cx| o.answer(id, r.clone(), cx)))
     };
-    vec![
+    let one = v.question == Some(1);
+    let mut v_out = vec![
         ans("q-replace", t!("Değiştir"), Resolve::Replace, false),
         ans("q-skip", t!("Atla"), Resolve::Skip, false),
         ans("q-both", t!("İkisini de tut"), Resolve::KeepBoth, true),
+    ];
+    // one item only: keep both, the arriving one under a name the user types (discussion 1194)
+    if one {
+        let ops2 = ops.clone();
+        v_out.push(text_button(("q-as", id as usize), p, t!("Başka adla…"), false, move |window, cx| ask_name_for(&ops2, id, window, cx)));
+    }
+    v_out.extend([
         // the full list is the dialog's: opened here, in the window the click is in
         text_button(("q-each", id as usize), p, t!("Seç…"), false, {
             let ops = ops.clone();
@@ -296,7 +304,36 @@ fn answer_buttons(ops: &Entity<Ops>, p: &Palette, v: &OpView) -> Vec<AnyElement>
                 ops.update(cx, |o, cx| o.choose_each(id, w, cx))
             }
         }),
-    ]
+    ]);
+    v_out
+}
+
+/// "Başka adla…": the name of the item already there, filled in to be changed; the arriving item is kept beside it under the name
+/// given. A name that is not allowed or is taken is said in the dialog, which stays open.
+fn ask_name_for(ops: &Entity<Ops>, id: u64, window: &mut Window, cx: &mut App) {
+    let Some(there) = ops.read(cx).single_conflict(id) else { return };
+    let dir = there.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let name = there.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let ops = ops.clone();
+    crate::prompt::show(
+        t!("Başka adla"),
+        None,
+        Some((name, String::new())),
+        vec![
+            crate::prompt::Button::new(t!("Tamam"), crate::prompt::Kind::Primary, move |typed, _, cx| {
+                let typed = typed.unwrap_or_default().trim().to_string();
+                rf_core::rename::validate(&typed).map_err(|e| e.to_string())?;
+                if std::fs::symlink_metadata(dir.join(&typed)).is_ok() {
+                    return Err(t!("Bu adda bir öğe zaten var. Başka bir ad deneyin.").to_string());
+                }
+                ops.update(cx, |o, cx| o.answer(id, Resolve::As(typed), cx));
+                Ok(())
+            }),
+            crate::prompt::Button::cancel(),
+        ],
+        window,
+        cx,
+    );
 }
 
 fn question_text(v: &OpView) -> String {
@@ -339,7 +376,9 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, cx: &App) -> Opt
         let ops = ops.clone();
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| open_center(&ops, window, cx)
     };
-    let main = || {
+    // (its tooltip names the Status Center it opens, except under a failure: there it is the whole reason, as the strip
+    // cuts it, and an SFTP cut's "Not copied" lists the items left on the server)
+    let main = |tip: String| {
         h_flex()
             .id("transfer-strip-main")
             .h_full()
@@ -351,7 +390,7 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, cx: &App) -> Opt
             .rounded(theme::RADIUS_SM)
             .cursor_pointer()
             .hover(|s| s.bg(p.hover))
-            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Durum Merkezi")).build(w, cx))
+            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
             .on_click(center.clone())
     };
     let words = |s: String, color: Hsla| div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(color).child(s);
@@ -365,7 +404,7 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, cx: &App) -> Opt
         return Some(
             frame
                 .child(
-                    main()
+                    main(failure_text(v))
                         .child(Icon::new(L::CircleAlert).size(px(14.)).text_color(p.danger))
                         .child(words(failure_text(v), p.text)),
                 )
@@ -389,7 +428,7 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, cx: &App) -> Opt
                 .border_color(p.accent.opacity(0.45))
                 .rounded(theme::RADIUS_SM)
                 .child(
-                    main()
+                    main(t!("Durum Merkezi").to_string())
                         .child(Icon::new(L::CircleAlert).size(px(14.)).text_color(p.accent))
                         .child(words(question_text(v), p.text)),
                 )
@@ -446,7 +485,7 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, cx: &App) -> Opt
     Some(
         frame
             .child(
-                main()
+                main(t!("Durum Merkezi").to_string())
                     .when(fit.text, |d| d.child(words(text, p.text)))
                     .child(bar(p, v.frac, accent, Some(96.)))
                     .child(div().w(px(36.)).flex_shrink_0().text_right().text_color(p.text).child(pct))
@@ -557,7 +596,11 @@ fn card(ops: &Entity<Ops>, p: &Palette, v: &OpView) -> Stateful<Div> {
         }
         Stage::Result(Outcome::Done) => {
             let open = v.open_dest.clone().map(|dir| {
-                text_button(("card-open", id), p, t!("Hedefi aç"), false, move |_, cx| crate::workspace::route_ipc(dir.to_string_lossy().into_owned(), cx))
+                text_button(("card-open", id), p, t!("Hedefi aç"), false, move |_, cx| {
+                    // (after this window's own update: see `workspace::show_in_folder_from`)
+                    let dir = dir.clone();
+                    cx.defer(move |cx| crate::workspace::route_ipc(dir.to_string_lossy().into_owned(), cx));
+                })
             });
             let undo = v.can_undo.then(|| {
                 let ops = ops.clone();
@@ -682,9 +725,9 @@ mod tests {
     fn a_question_opens_its_dialog_at_once_only_where_nothing_else_can_ask_it() {
         use TransferProgress::{FloatingCard, StatusBar, StatusCenter};
         assert!(question_in_dialog(StatusCenter, true));
-        assert!(!question_in_dialog(StatusBar, true), "the strip asks; its dialog would cover it");
+        assert!(!question_in_dialog(StatusBar, true), "the strip asks in its own window");
         assert!(!question_in_dialog(FloatingCard, true));
-        // no window at all: the dialog's own code answers the copy
+        // no asking window: the dialog asks where the work started
         assert!(question_in_dialog(StatusBar, false));
         assert!(question_in_dialog(FloatingCard, false));
     }

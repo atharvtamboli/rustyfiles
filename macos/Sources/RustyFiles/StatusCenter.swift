@@ -27,6 +27,8 @@ final class StatusCenter {
         /// Pauses (true) or resumes the work; nil: it can't be paused.
         var pause: ((Bool) -> Void)?
         private(set) var isPaused = false
+        /// Plays what is arriving (a torrent's video, from HyperDownload's stream); nil: nothing to watch.
+        @MainActor var watch: (() -> Void)? { didSet { StatusCenter.shared.changed() } }
         let started = Date()
         private(set) var ended: Date?
         /// Bytes a second, smoothed so the number does not jump about.
@@ -122,6 +124,8 @@ final class StatusCenter {
     func add(title: String, folder: URL?, cancel: (() -> Void)?) -> Card {
         let c = Card(title: title, folder: folder, cancel: cancel)
         cards.insert(c, at: 0)
+        _ = sweeper
+        dropOld()
         changed()
         return c
     }
@@ -144,6 +148,19 @@ final class StatusCenter {
                 if sent >= 1_000_000_000 { t.invalidate() }
             }
         }
+    }
+
+    /// Settings › Advanced › Clear finished operations: cards that ended longer ago than that go.
+    func dropOld() {
+        let hours = AppSettings.statusClearHours
+        guard hours > 0 else { return }
+        let before = cards.count
+        cards.removeAll { $0.state != .running && ($0.ended.map { -$0.timeIntervalSinceNow > Double(hours) * 3600 } ?? false) }
+        if cards.count != before { changed() }
+    }
+
+    private lazy var sweeper: Timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in
+        MainActor.assumeIsolated { StatusCenter.shared.dropOld() }
     }
 
     func clearFinished() {
@@ -278,6 +295,8 @@ final class StatusCardView: HoverView {
     private let button = IconButton(icon: "x", size: NSSize(width: 28, height: 28), iconSize: 14)
     /// Pause and resume, for work that can wait (copies and moves, issue 322).
     private let pauseButton = IconButton(icon: "pause", size: NSSize(width: 28, height: 28), iconSize: 14)
+    /// Watch while it downloads (a torrent's video, rf-app hyperdownload.rs "İzle").
+    private let watchButton = IconButton(icon: "circle-play", size: NSSize(width: 28, height: 28), iconSize: 14, tooltip: String(localized: "Watch"))
 
     init(_ card: StatusCenter.Card) {
         self.card = card
@@ -291,8 +310,17 @@ final class StatusCardView: HoverView {
             self.needsLayout = true
             self.needsDisplay = true
         }
+        watchButton.tint = { $0.accent }
+        watchButton.action = { [weak self] _ in self?.card.watch?() }
         addSubview(button)
         addSubview(pauseButton)
+        addSubview(watchButton)
+    }
+
+    /// The buttons at the right edge while the work runs: × and, when it has them, pause and watch.
+    private var runningButtons: CGFloat {
+        guard card.state == .running else { return 1 }
+        return 1 + (card.pause != nil ? 1 : 0) + (card.watch != nil ? 1 : 0)
     }
 
     @available(*, unavailable)
@@ -311,6 +339,8 @@ final class StatusCardView: HoverView {
         button.frame = NSRect(x: bounds.width - 8 - 28, y: (bounds.height - 28) / 2, width: 28, height: 28)
         pauseButton.frame = button.frame.offsetBy(dx: -30, dy: 0)
         pauseButton.isHidden = card.state != .running || card.pause == nil
+        watchButton.isHidden = card.state != .running || card.watch == nil
+        watchButton.frame = (pauseButton.isHidden ? button.frame : pauseButton.frame).offsetBy(dx: -30, dy: 0)
         pauseButton.icon = card.isPaused ? "play" : "pause"
         pauseButton.toolTip = card.isPaused ? String(localized: "Resume") : String(localized: "Pause")
         switch card.state {
@@ -333,7 +363,7 @@ final class StatusCardView: HoverView {
         path.fill()
         p.border.setStroke()
         path.stroke()
-        let textW = bounds.width - 12 - (card.state == .running && card.pause != nil ? 74 : 44)
+        let textW = bounds.width - 12 - 14 - 30 * runningButtons
         Draw.text(card.title, in: NSRect(x: 12, y: 8, width: textW, height: 20), font: Metrics.textSm, color: p.text)
         var first = "", second = ""
         var color = p.textSecondary
@@ -648,7 +678,8 @@ final class PrimaryButton: HoverView {
 /// rustyfiles; then "Ferry settings…" (or "Turn on Ferry…" while it is off).
 @MainActor
 enum FerryMenu {
-    static func make(for urls: [URL]) -> NSMenuItem {
+    /// `airdrop`: false for the command bar's Ferry button, which has AirDrop as a button of its own beside it.
+    static func make(for urls: [URL], airdrop offersAirDrop: Bool = true) -> NSMenuItem {
         let item = NSMenuItem(title: String(localized: "Send with Ferry"), action: nil, keyEquivalent: "")
         item.image = Icons.menu("send")
         let sub = NSMenu()
@@ -670,7 +701,7 @@ enum FerryMenu {
             sub.addItem(.separator())
         }
         // Apple devices without rustyfiles: the system's own AirDrop window picks the device
-        if let airdrop = NSSharingService(named: .sendViaAirDrop), airdrop.canPerform(withItems: urls) {
+        if offersAirDrop, let airdrop = NSSharingService(named: .sendViaAirDrop), airdrop.canPerform(withItems: urls) {
             let i = ClosureMenuItem(title: "AirDrop…") { airdrop.perform(withItems: urls) }
             i.image = airdrop.image
             sub.addItem(i)

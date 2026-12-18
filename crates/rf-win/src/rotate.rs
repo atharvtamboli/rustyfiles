@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Foundation::GENERIC_WRITE;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, IWICImagingFactory, WICBitmapEncoderNoCache, WICBitmapTransformRotate90,
+    CLSID_WICImagingFactory, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapEncoderNoCache, WICBitmapTransformRotate90,
     WICBitmapTransformRotate270, WICDecodeMetadataCacheOnLoad,
 };
 use windows::Win32::Storage::EnhancedStorage::PKEY_Photo_Orientation;
@@ -52,7 +52,7 @@ pub fn next_orientation(cur: u16, clockwise: bool) -> u16 {
 
 /// Rotates one image by 90° (clockwise or counter-clockwise).
 pub fn rotate(path: &Path, clockwise: bool) -> anyhow::Result<()> {
-    anyhow::ensure!(can_rotate(path), "Bu dosya türü döndürülemez");
+    anyhow::ensure!(can_rotate(path), crate::tr::tr("Bu dosya türü döndürülemez"));
     ensure_com();
     if uses_orientation_tag(path) {
         match rotate_by_tag(path, clockwise) {
@@ -94,11 +94,16 @@ fn rotate_pixels(path: &Path, clockwise: bool) -> anyhow::Result<()> {
             let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
             let src = wide(path);
             let dec = f.CreateDecoderFromFilename(PCWSTR(src.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnLoad)?;
-            anyhow::ensure!(dec.GetFrameCount()? == 1, "Çok kareli (animasyonlu) resimler döndürülemez");
+            anyhow::ensure!(dec.GetFrameCount()? == 1, crate::tr::tr("Çok kareli (animasyonlu) resimler döndürülemez"));
             let container = dec.GetContainerFormat()?;
             let frame = dec.GetFrame(0)?;
+            // The picture is decoded into memory once before it is turned (issue 1420: a 25 MB PNG took tens of minutes). Turned by
+            // 90 degrees, the rotator asks its source for columns, and a PNG decoder can only go forward through its rows: each strip
+            // decoded the picture again from the top, so the time grew far faster than the picture (measured: 1000x750 5.5 s,
+            // 2000x1500 43 s, 3000x2250 146 s). From memory any part is at hand at once.
+            let pixels = f.CreateBitmapFromSource(&frame, WICBitmapCacheOnLoad)?;
             let rot = f.CreateBitmapFlipRotator()?;
-            rot.Initialize(&frame, if clockwise { WICBitmapTransformRotate90 } else { WICBitmapTransformRotate270 })?;
+            rot.Initialize(&pixels, if clockwise { WICBitmapTransformRotate90 } else { WICBitmapTransformRotate270 })?;
             let (mut w, mut h) = (0u32, 0u32);
             rot.GetSize(&mut w, &mut h)?;
             let mut fmt = frame.GetPixelFormat()?;
@@ -135,7 +140,7 @@ fn rotate_pixels(path: &Path, clockwise: bool) -> anyhow::Result<()> {
     let r = unsafe { ReplaceFileW(PCWSTR(pw.as_ptr()), PCWSTR(tw.as_ptr()), PCWSTR::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, None, None) };
     if let Err(e) = r {
         let _ = std::fs::remove_file(&tmp);
-        anyhow::bail!("Resim değiştirilemedi: {e}");
+        anyhow::bail!(crate::tr::tr("Resim değiştirilemedi: {error}").replace("{error}", &e.to_string()));
     }
     Ok(())
 }

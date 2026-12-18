@@ -29,11 +29,11 @@ jobs:
           cargo test --release --locked -p rf-app --lib dock::thin
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Windows x64
-        run: cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard
+        run: cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate
       - name: Collect binaries
         run: |
           New-Item -ItemType Directory publish | Out-Null
-          Copy-Item target/release/rustyfiles.exe, target/release/directlook.exe, target/release/rustyfiles-shellguard.exe, target/release/rustyfiles_dialog.dll, LICENSE publish
+          Copy-Item target/release/rustyfiles.exe, target/release/directlook.exe, target/release/rustyfiles-shellguard.exe, target/release/rustyfiles-elevated.exe, target/release/rustyfiles_dialog.dll, LICENSE publish
       - uses: actions/upload-artifact@v4
         with:
           name: rustyfiles-atharv-windows-x64

@@ -1,6 +1,36 @@
 import AppKit
 import Carbon.HIToolbox
 
+// MARK: - Finder aliases
+
+/// A Finder alias is a small file of its own, not a symbolic link, so the listing sees a file and
+/// opening it handed it to Finder, which showed the folder there (issue 2344).
+enum FinderAlias {
+    /// The folder an alias points to, or nil: not an alias, a file's alias, a package, or one that
+    /// cannot be resolved without asking or mounting a disk (that one still goes to Finder).
+    static func folder(_ url: URL) -> URL? {
+        guard let v = try? url.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey]),
+            v.isAliasFile == true, v.isSymbolicLink != true,
+            let target = try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]),
+            let t = try? target.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]),
+            t.isDirectory == true, t.isPackage != true
+        else { return nil }
+        return target
+    }
+
+    /// What an alias or a symbolic link points to, file or folder, for Show Original (issue 3774):
+    /// nil for anything else, or when the original is gone or would need a disk mounted.
+    static func original(_ url: URL) -> URL? {
+        guard let v = try? url.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey]),
+            v.isAliasFile == true || v.isSymbolicLink == true,
+            let target = try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]),
+            target.standardizedFileURL != url.standardizedFileURL,
+            FileManager.default.fileExists(atPath: target.path)
+        else { return nil }
+        return target
+    }
+}
+
 // MARK: - smart folders
 
 /// Finder's smart folders (.savedSearch: a Spotlight query and where it looks), opened here as a
@@ -114,6 +144,12 @@ enum MountWatcher {
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { note in
             guard let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
             MainActor.assumeIsolated { mounted(url) }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { note in
+            guard let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            MainActor.assumeIsolated {
+                for controller in AppDelegate.shared.controllers { controller.volumeDidUnmount(url) }
+            }
         }
     }
 

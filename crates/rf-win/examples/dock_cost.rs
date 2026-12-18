@@ -99,6 +99,7 @@ fn icons(pins: &[rf_win::dock::PinnedApp]) {
     let mut srcs: Vec<rf_win::dock::IconSource> = pins.iter().map(|p| p.icon.clone()).collect();
     srcs.push(rf_win::dock::Place::RecycleBin.icon_source());
     srcs.push(rf_win::dock::Place::Downloads.icon_source());
+    srcs.push(rf_win::dock::Place::TaskManager.icon_source());
     let mut total = Duration::ZERO;
     let mut worst = Duration::ZERO;
     for s in &srcs {
@@ -283,7 +284,7 @@ fn compile() {
     use windows::Win32::Graphics::Direct3D::ID3DBlob;
     use windows::core::PCSTR;
     println!("== D3DCompile of glass.hlsl, the four entry points the engine compiles at start (VS, PSCrop, PSDown, PSGlass), OPT3");
-    let src = include_str!("../src/glass/glass.hlsl");
+    let src = include_str!("../../rf-glass/src/glass.hlsl");
     let before = ws_mb();
     let mut total = 0usize;
     for round in 0..3 {

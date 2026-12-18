@@ -7,7 +7,8 @@
 //! The workers serve all requested folders **round-robin**, one directory at a time: a small
 //! folder clicked while a huge one is being measured still finishes in milliseconds instead of
 //! queueing behind it. Reparse points (junctions, symlinks, OneDrive placeholders) are neither
-//! counted nor followed. Unreadable sub-folders are skipped silently.
+//! counted nor followed. A WOF file from compact.exe is the one exception and counts as the file
+//! it is. Unreadable sub-folders are skipped silently.
 //!
 //! Hard links are counted once per link; compressed / sparse files are measured by logical size.
 //!
@@ -31,7 +32,35 @@ use windows::core::PCWSTR;
 
 pub use crate::hash::Cancelled;
 use crate::search::for_each_raw;
+
+/// FILE_ATTRIBUTE_SPARSE_FILE
+const SPARSE_FILE: u32 = 0x200;
+/// The reparse tag of a file compressed by compact.exe with an exe algorithm (#2409).
+const WOF_TAG: u32 = 0x8000_0017;
 use crate::wide::{from_wide, wide};
+
+fn is_wof_file(a: u32, reparse_tag: u32) -> bool {
+    a & attrs::DIRECTORY == 0 && reparse_tag == WOF_TAG
+}
+
+/// Whether an entry belongs in the folder totals. Links and cloud placeholders stay out. A WOF
+/// file is an ordinary file held in compressed form so it counts (#2409).
+fn counts_in_folder(a: u32, reparse_tag: u32) -> bool {
+    a & attrs::REPARSE_POINT == 0 || is_wof_file(a, reparse_tag)
+}
+
+/// What a WOF file holds on the disk. Its own stream is sparse. The compressed bytes live in the
+/// WofCompressedData stream so that stream is the measure (#2409).
+fn wof_held_bytes(path: &Path, size: u64) -> Option<u64> {
+    let listed = crate::fileinfo::streams(path).into_iter().find(|(name, _)| name == "WofCompressedData").map(|(_, bytes)| bytes).filter(|bytes| *bytes > 0 && *bytes < size);
+    if listed.is_some() {
+        return listed;
+    }
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":WofCompressedData:$DATA");
+    let direct = std::fs::metadata(PathBuf::from(stream)).ok().map(|m| m.len()).filter(|bytes| *bytes > 0 && *bytes < size);
+    direct.or_else(|| crate::fileinfo::held_bytes(path))
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FolderSize {
@@ -228,6 +257,22 @@ fn finish(s: &Sched, job: &Job) {
     s.jobs.lock().retain(|j| !(Arc::ptr_eq(&j.batch, &job.batch) && j.i == job.i));
 }
 
+/// A folder of a WSL distribution that holds no files of its own disk: the kernel's views (`/proc`, `/sys`, `/dev`) and the
+/// Windows drives mounted under `/mnt`. `/proc/kcore` alone says it is 128 TB, so a distribution's root measured as 128 TB
+/// (issue 899), and `/mnt/c` would count all of C: a second time. Not followed, as `du -x` does not leave the distribution's disk.
+fn wsl_not_on_disk(dir: &Path) -> bool {
+    let s = dir.to_string_lossy();
+    // (the host's name in either case; the folders inside are Linux's, where case counts)
+    let host = |p: &str| s.get(..p.len()).filter(|h| h.eq_ignore_ascii_case(p)).map(|_| &s[p.len()..]);
+    let Some(rest) = host(r"\\wsl.localhost\").or_else(|| host(r"\\wsl$\")) else { return false };
+    let parts: Vec<&str> = rest.split('\\').filter(|p| !p.is_empty()).collect();
+    match parts.as_slice() {
+        [_, top] => matches!(*top, "proc" | "sys" | "dev"),
+        [_, "mnt", drive] => drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic(),
+        _ => false,
+    }
+}
+
 fn process(s: &Sched, job: &Job, dir: PathBuf) {
     let slot = &job.batch.slots[job.i];
     if job.batch.stop.load(Ordering::Relaxed) {
@@ -259,23 +304,51 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
     let cluster = slot.cluster.get().copied().flatten();
     let (mut bytes, mut files, mut alloc) = (0u64, 0u64, 0u64);
     let mut subdirs = Vec::new();
+    // Asking a file what it holds opens it: done for every larger file it made folder totals much slower on big trees. A
+    // compacted folder is compacted as a whole (compact /exe, CompactGUI), so its first larger files tell: two that hold
+    // their full size and the rest of the folder is taken by its sizes; one that holds less and every larger file is asked.
+    let (mut probes_left, mut compacted_here) = (2u8, false);
     let r = for_each_raw(&dir, |d| {
         let n = &d.cFileName;
         if n[0] == b'.' as u16 && (n[1] == 0 || (n[1] == b'.' as u16 && n[2] == 0)) {
             return;
         }
         let a = d.dwFileAttributes;
-        if a & attrs::REPARSE_POINT != 0 {
+        let tag = d.dwReserved0;
+        if !counts_in_folder(a, tag) {
             return;
         }
         if a & attrs::DIRECTORY != 0 {
-            subdirs.push(dir.join(from_wide(n)));
+            let sub = dir.join(from_wide(n));
+            if !wsl_not_on_disk(&sub) {
+                subdirs.push(sub);
+            }
         } else {
             let size = ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64;
             bytes += size;
             files += 1;
             if let Some(cl) = cluster {
-                alloc += size.div_ceil(cl) * cl;
+                // A compressed or sparse file holds less than its size. Counted by its size a
+                // compressed folder showed more on the disk than in its files (#2409). A WOF file
+                // can look like an ordinary archive file in the find data so a larger file is
+                // asked what it holds. That answer is its full size when it is not compressed.
+                let path = dir.join(from_wide(n));
+                let held = if is_wof_file(a, tag) {
+                    wof_held_bytes(&path, size).unwrap_or(size)
+                } else if a & (attrs::COMPRESSED | SPARSE_FILE | attrs::REPARSE_POINT) != 0 {
+                    crate::fileinfo::held_bytes(&path).unwrap_or(size)
+                } else if size > cl && (compacted_here || probes_left > 0) {
+                    let held = crate::fileinfo::held_bytes(&path).map(|held| held.min(size)).unwrap_or(size);
+                    if held < size {
+                        compacted_here = true;
+                    } else {
+                        probes_left = probes_left.saturating_sub(1);
+                    }
+                    held
+                } else {
+                    size
+                };
+                alloc += held.div_ceil(cl) * cl;
             }
         }
     });
@@ -393,7 +466,7 @@ pub fn folder_size(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(&FolderSize),
 ) -> anyhow::Result<FolderSize> {
-    anyhow::ensure!(dir.is_dir(), "Klasör bulunamadı: {}", dir.display());
+    anyhow::ensure!(dir.is_dir(), crate::tr::tr("Klasör bulunamadı: {path}").replace("{path}", &dir.display().to_string()));
     // measure afresh (Properties / preview ask for the truth, the cache may be stale)
     shared_cache().invalidate(dir);
     let b = SizeBatch::start(vec![dir.to_path_buf()]);
@@ -509,6 +582,16 @@ impl FolderSizeCache {
         let k = key(dir);
         let prefix = format!("{k}\\");
         self.map.lock().retain(|p, _| *p != k && !p.starts_with(&prefix));
+        self.mark_dirty();
+    }
+
+    /// Forgets `dir`, every cached folder below it and each folder above it (only their own entries: a folder beside them keeps its
+    /// size). A change deep inside a folder does not move its last-write time, so its size would still answer from the cache.
+    pub fn invalidate_up(&self, dir: &Path) {
+        let k = key(dir);
+        let prefix = format!("{k}\\");
+        let above: Vec<String> = dir.ancestors().skip(1).map(key).collect();
+        self.map.lock().retain(|p, _| *p != k && !p.starts_with(&prefix) && !above.contains(p));
         self.mark_dirty();
     }
 
@@ -726,6 +809,87 @@ mod tests {
     }
 
     #[test]
+    fn a_compressed_file_counts_what_it_holds_on_the_disk() {
+        let root = std::env::temp_dir().join(format!("rf-fsize-compressed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let f = root.join("zeros.bin");
+        std::fs::write(&f, vec![0u8; 4 << 20]).unwrap();
+        // NTFS compression through Windows' own tool; a temp folder on a volume without it is not a failure here
+        let ok = std::process::Command::new("compact").args(["/c", "/q"]).arg(&f).output().map(|o| o.status.success()).unwrap_or(false);
+        let held = crate::fileinfo::held_bytes(&f).unwrap();
+        if ok && held < 4 << 20 {
+            let s = folder_size(&root, &|| false, &mut |_| {}).unwrap();
+            assert_eq!(s.bytes, 4 << 20);
+            assert!(s.allocated.unwrap() < 1 << 20, "{:?}", s.allocated);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Issue 2409: a file compressed by compact.exe with an exe algorithm is a WOF reparse point
+    /// and belongs in the totals. Links and cloud placeholders stay out.
+    #[test]
+    fn a_wof_file_counts_and_other_reparse_points_do_not() {
+        assert!(counts_in_folder(0, 0));
+        assert!(counts_in_folder(attrs::DIRECTORY, 0));
+        assert!(counts_in_folder(attrs::REPARSE_POINT, WOF_TAG));
+        assert!(!counts_in_folder(attrs::REPARSE_POINT | attrs::DIRECTORY, WOF_TAG));
+        for tag in [0xA000_0003, 0xA000_000C, 0x9000_001A, 0x8000_0013, 0] {
+            assert!(!counts_in_folder(attrs::REPARSE_POINT, tag), "{tag:#x}");
+        }
+    }
+
+    #[test]
+    fn a_compact_exe_file_counts_in_its_folder() {
+        use std::os::windows::fs::MetadataExt;
+        let root = std::env::temp_dir().join(format!("rf-fsize-wof-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let f = root.join("zeros.bin");
+        std::fs::write(&f, vec![0u8; 4 << 20]).unwrap();
+        let ok = std::process::Command::new("compact").args(["/c", "/q", "/exe:lzx"]).arg(&f).output().map(|o| o.status.success()).unwrap_or(false);
+        let held = crate::fileinfo::held_bytes(&f).unwrap_or(4 << 20);
+        let stream = crate::fileinfo::streams(&f).into_iter().find(|(name, _)| name == "WofCompressedData").map(|(_, bytes)| bytes);
+        let compressed = stream.is_some_and(|bytes| bytes > 0 && bytes < 1 << 20) || (held > 0 && held < 1 << 20);
+        if ok && compressed {
+            let s = folder_size(&root, &|| false, &mut |_| {}).unwrap();
+            assert_eq!((s.bytes, s.files), (4 << 20, 1));
+            let file_attrs = std::fs::symlink_metadata(&f).map(|m| m.file_attributes()).unwrap_or(0);
+            let (mut find_attrs, mut find_tag) = (0, 0);
+            let _ = crate::search::for_each_raw(&root, |d| {
+                if from_wide(&d.cFileName) == "zeros.bin" {
+                    find_attrs = d.dwFileAttributes;
+                    find_tag = d.dwReserved0;
+                }
+            });
+            let mut direct_path = f.as_os_str().to_owned();
+            direct_path.push(":WofCompressedData:$DATA");
+            let direct = std::fs::metadata(PathBuf::from(direct_path)).ok().map(|m| m.len());
+            assert!(s.allocated.unwrap() > 0 && s.allocated.unwrap() < 1 << 20, "allocated {:?} held {} stream {:?} attrs {:#x} find attrs {:#x} find tag {:#x} direct {:?}", s.allocated, held, stream, file_attrs, find_attrs, find_tag, direct);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_wsl_distributions_kernel_views_and_windows_drives_are_not_measured() {
+        let no = |p: &str| super::wsl_not_on_disk(Path::new(p));
+        for p in [r"\\wsl.localhost\docker-desktop\proc", r"\\wsl$\Ubuntu\sys", r"\\WSL.LOCALHOST\Ubuntu\dev", r"\\wsl.localhost\Ubuntu\mnt\c"] {
+            assert!(no(p), "{p}");
+        }
+        for p in [
+            r"\\wsl.localhost\Ubuntu\home",
+            r"\\wsl.localhost\Ubuntu\home\proc",
+            r"\\wsl.localhost\Ubuntu\mnt\backup",
+            r"\\wsl.localhost\Ubuntu\Proc",
+            r"\\wsl.localhost\proc",
+            r"C:\proc",
+            r"\\server\share\proc",
+        ] {
+            assert!(!no(p), "{p}");
+        }
+    }
+
+    #[test]
     fn skips_reparse_points() {
         let root = tree("junc");
         let target = tree("junc-target");
@@ -826,6 +990,24 @@ mod tests {
         }
         shared_cache().invalidate(&r);
         std::fs::remove_dir_all(&r).unwrap();
+    }
+
+    #[test]
+    fn a_change_deep_inside_forgets_the_folders_above_but_not_beside() {
+        let root = tree("cache-up");
+        let cache = FolderSizeCache::default();
+        for d in [root.clone(), root.join("a"), root.join("a/b")] {
+            cache.get_or_compute(&d, &|| false, &mut |_| {}).unwrap();
+        }
+        let beside = root.join("beside");
+        std::fs::create_dir_all(&beside).unwrap();
+        cache.get_or_compute(&beside, &|| false, &mut |_| {}).unwrap();
+        // a deletion in a/b: none of the folders above it sees its last-write time move
+        cache.invalidate_up(&root.join("a").join("b"));
+        assert!(cache.get(&root.join("a").join("b")).is_none(), "the folder itself");
+        assert!(cache.get(&root.join("a")).is_none(), "its parent");
+        assert!(cache.get(&root).is_none(), "further up");
+        assert!(cache.get(&beside).is_some(), "a folder beside them keeps its size");
     }
 
     #[test]
