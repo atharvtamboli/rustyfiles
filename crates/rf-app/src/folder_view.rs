@@ -1659,6 +1659,9 @@ pub struct FolderView {
     photo_aspect_gen: u32,
     /// The Month grouping was put on by the Photos layout (so leaving it takes it off again; one the user chose stays).
     photo_group: bool,
+    /// The user turned grouping off in Photos (issue 3848): entering Photos again must not put Month back.
+    /// Kept in the remembered layout, so a new tab and the next start keep the choice too.
+    photo_group_off: bool,
     /// The Name column's width while a divider is dragged (`NAME_COL`), before it is saved.
     name_live: Option<f32>,
     /// The Location column's width while its divider is dragged (`LOCATION_COL`), before it is saved.
@@ -2177,6 +2180,7 @@ impl FolderView {
             photo_aspects: HashMap::new(),
             photo_aspect_gen: 0,
             photo_group: false,
+            photo_group_off: false,
             name_live: None,
             location_live: None,
             h_off: 0.,
@@ -4802,6 +4806,14 @@ impl FolderView {
     pub fn set_group(&mut self, g: GroupBy, cx: &mut Context<Self>) {
         self.props_drop_group();
         self.group = g;
+        // a grouping chosen in Photos is the user's own (issue 3848): None stays off on the way back in,
+        // and a Month picked by hand is no longer the one Photos put on, so leaving Photos keeps it
+        if self.photos() {
+            self.photo_group_off = g == GroupBy::None;
+            if g != GroupBy::None {
+                self.photo_group = false;
+            }
+        }
         self.collapsed.clear();
         if g == GroupBy::Tag {
             self.refresh_tag_snap(cx);
@@ -4838,6 +4850,7 @@ impl FolderView {
             // change while the folder loads) must not erase it from the file (issue 2650)
             sort_property: property_sort.map(|(name, _)| name).or_else(|| self.pending_layout_properties.as_ref().and_then(|(sort, _)| sort.clone())),
             group_property: self.props.stored_group().or_else(|| self.pending_layout_properties.as_ref().and_then(|(_, group)| group.clone())),
+            photo_group_off: self.photo_group_off,
         }
     }
 
@@ -5056,6 +5069,7 @@ impl FolderView {
         self.grid_size = l.grid_size.min(GRID_SIZES.len() as u8 - 1);
         self.group = GroupBy::from_index(l.group);
         self.photo_group = false;
+        self.photo_group_off = l.photo_group_off;
         self.collapsed.clear();
         if self.group == GroupBy::Tag {
             self.refresh_tag_snap(cx);
@@ -5105,6 +5119,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
                         then: if grid { SortThen::from_list(s.default_sort, &s.default_sort_then) } else { SortThen::NONE },
                         sort_property: None,
                         group_property: None,
+                        photo_group_off: false,
                     },
                     false,
                 )
@@ -5128,6 +5143,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
                     then: SortThen::from_list(s.default_sort, &s.default_sort_then),
                     sort_property: None,
                     group_property: None,
+                    photo_group_off: false,
                 },
                 s.default_view == crate::settings::DefaultView::Adaptive,
             ),
@@ -6053,8 +6069,9 @@ impl FolderView {
             let was_photos = self.photos();
             self.view_mode = m;
             self.grid_style = style;
-            // Photos groups by month (the headers are its months); what it put on it takes off again on leaving, one the user chose stays
-            if self.photos() && self.group == GroupBy::None {
+            // Photos groups by month (the headers are its months); what it put on it takes off again on leaving, one the user chose stays.
+            // A None the user chose in Photos stays None (issue 3848): it is not the same as never having chosen.
+            if self.photos() && self.group == GroupBy::None && !self.photo_group_off {
                 self.group = GroupBy::Month;
                 self.photo_group = true;
                 self.rebuild_visible();

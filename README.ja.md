@@ -313,7 +313,7 @@ rustyfiles 独自のダウンロードマネージャーで、アドオンです
 
 ## インストール
 
-> **rustyfiles は、このリポジトリの Releases、[rustyfiles.com](https://rustyfiles.com)、winget、Scoop、[SourceForge](https://sourceforge.net/projects/rustyfiles/) からのみダウンロードしてください。** rustyfiles.org などの似たサイトは私たちのものではありません。rustyfiles.org は隠れた暗号資産マイナー入りのコピーを配布しています（[#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)）。
+> **rustyfiles は、このリポジトリの Releases、[rustyfiles.com](https://rustyfiles.com)、Scoop、[SourceForge](https://sourceforge.net/projects/rustyfiles/) からのみダウンロードしてください。** rustyfiles.org などの似たサイトは私たちのものではありません。rustyfiles.org は隠れた暗号資産マイナー入りのコピーを配布しています（[#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)）。
 
 **Windows。** [rustyfiles-win-Setup.exe をダウンロード](https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe)（約 50 MB）して開きます。Windows に「Windows によって PC が保護されました」と表示されたら、**詳細情報** をクリックしてから **実行** をクリックしてください。インストーラーはまだコード署名されておらず、すべてのリリースは [VirusTotal](https://www.virustotal.com) でスキャンされています（レポートはリリースノートの末尾にリンクされています）。rustyfiles は自動で開き、スタートメニューに入ります。管理者パスワードは不要で、更新はバックグラウンドで静かにインストールされます。
 

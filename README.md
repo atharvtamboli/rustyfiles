@@ -450,7 +450,7 @@ its own release. Apple silicon and Intel Macs with macOS 26 (Tahoe). It updates 
 
 ## Install
 
-> **Only download rustyfiles from this repository's Releases, [rustyfiles.com](https://rustyfiles.com), winget, Scoop, Homebrew or [SourceForge](https://sourceforge.net/projects/rustyfiles/).** rustyfiles.org and other look-alike sites are not ours: rustyfiles.org serves a copy with a hidden cryptocurrency miner ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)).
+> **Only download rustyfiles from this repository's Releases, [rustyfiles.com](https://rustyfiles.com), Scoop, Homebrew or [SourceForge](https://sourceforge.net/projects/rustyfiles/).** rustyfiles.org and other look-alike sites are not ours: rustyfiles.org serves a copy with a hidden cryptocurrency miner ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)).
 
 **Windows.** [Download rustyfiles-win-Setup.exe](https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe)
 (about 50 MB) and open it. If Windows says "Windows protected your PC", click **More info**, then
@@ -494,6 +494,15 @@ starts, this PowerShell command gives every app Windows' own dialog back:
 
 ```powershell
 Remove-Item -Recurse "HKCU:\Software\Classes\CLSID\{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}", "HKCU:\Software\Classes\CLSID\{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}"
+```
+
+**No folder opens any more** ("Windows cannot access the specified device, path, or file") after a
+virus scanner removed rustyfiles' files? The entry that sends folders to rustyfiles is still there and
+points at a program that is gone. Open PowerShell (Win+R, `powershell`) and give folders back to File
+Explorer:
+
+```powershell
+Remove-Item -Recurse "HKCU:\Software\Classes\Folder\shell\open", "HKCU:\Software\Classes\Folder\shell\explore", "HKCU:\Software\Classes\rustyfiles.Archive" -ErrorAction SilentlyContinue
 ```
 
 </details>

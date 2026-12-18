@@ -408,6 +408,23 @@ pub fn cleartype_material(wanted: WindowBackgroundAppearance) -> WindowBackgroun
     if cleartype_solid() { WindowBackgroundAppearance::Opaque } else { window_material(wanted) }
 }
 
+/// The material of the Properties window. On Linux there are no system materials, so [`cleartype_material`] is always opaque, yet the
+/// main window still shows Acrylic as a plain see-through window (`main_window_material`); Properties follows it, or it stayed solid
+/// beside a see-through main window. Windows keeps asking [`cleartype_material`] (Windows 10 has Acrylic in the main window only, issue 78).
+pub fn properties_material() -> WindowBackgroundAppearance {
+    if properties_acrylic() { WindowBackgroundAppearance::Blurred } else { cleartype_material(WindowBackgroundAppearance::MicaBackdrop) }
+}
+
+/// Whether Properties is see-through now: see [`properties_material`].
+pub fn properties_acrylic() -> bool {
+    properties_acrylic_for(cfg!(target_os = "linux"), crate::settings::backdrop_kind(), black_popups())
+}
+
+/// Pure check behind [`properties_acrylic`]. The Black theme stays opaque, as in the main window.
+fn properties_acrylic_for(linux: bool, kind: crate::settings::BackdropPref, black: bool) -> bool {
+    linux && !black && kind == crate::settings::BackdropPref::Acrylic
+}
+
 /// Whether [`cleartype_material`] makes windows opaque now.
 pub fn cleartype_solid() -> bool {
     crate::settings::solid_cleartype() && crate::settings::solid_backdrop()
@@ -609,7 +626,17 @@ pub fn command_bar_h(explorer: bool) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Palette, apply_explorer_light, glass_bar_wash, glass_washes, hex, solid_window_bg};
+    use super::{Palette, apply_explorer_light, glass_bar_wash, glass_washes, hex, properties_acrylic_for, solid_window_bg};
+
+    #[test]
+    fn properties_is_see_through_only_for_acrylic_on_linux() {
+        use crate::settings::BackdropPref as B;
+        assert!(properties_acrylic_for(true, B::Acrylic, false));
+        assert!(!properties_acrylic_for(true, B::Acrylic, true));
+        assert!(!properties_acrylic_for(true, B::Mica, false));
+        assert!(!properties_acrylic_for(true, B::Solid, false));
+        assert!(!properties_acrylic_for(false, B::Acrylic, false));
+    }
 
     #[test]
     fn primary_dialog_hover_does_not_cover_the_fill_or_focus_ring() {

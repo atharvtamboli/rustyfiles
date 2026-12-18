@@ -327,7 +327,7 @@ Le même gestionnaire de fichiers, dessiné nativement avec AppKit et Liquid Gla
 
 ## Installation
 
-> **Téléchargez rustyfiles uniquement depuis les Releases de ce dépôt, [rustyfiles.com](https://rustyfiles.com), winget, Scoop ou [SourceForge](https://sourceforge.net/projects/rustyfiles/).** rustyfiles.org et les autres sites qui lui ressemblent ne sont pas à nous : rustyfiles.org distribue une copie contenant un mineur de cryptomonnaie caché ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)).
+> **Téléchargez rustyfiles uniquement depuis les Releases de ce dépôt, [rustyfiles.com](https://rustyfiles.com), Scoop ou [SourceForge](https://sourceforge.net/projects/rustyfiles/).** rustyfiles.org et les autres sites qui lui ressemblent ne sont pas à nous : rustyfiles.org distribue une copie contenant un mineur de cryptomonnaie caché ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)).
 
 **Windows.** [Télécharger rustyfiles-win-Setup.exe](https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe)
 (environ 50 MB), puis ouvrez-le. Si Windows affiche « Windows a protégé votre PC », cliquez sur **Informations complémentaires**, puis sur

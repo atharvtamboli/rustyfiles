@@ -376,22 +376,64 @@ impl Trash {
 
     /// Deletes every item in the trash for good (its file and its `.trashinfo`
     /// file). A failure on one item does not stop the rest; the first error is
-    /// reported at the end. An empty or missing trash is not an error.
+    /// reported at the end. An empty or missing trash is not an error. As in
+    /// `delete`, a `.trashinfo` file goes only once its item itself is gone:
+    /// removing it after a failed delete would hide a file that is still in
+    /// `files/`, so it could never be listed or freed.
     pub fn empty(&self) -> std::io::Result<()> {
+        // Both listings first: if either directory cannot be read, nothing is
+        // deleted, so a record is never removed for an item that may still be
+        // there (or the other way round). A missing directory is an empty trash.
+        let payloads = match read_names(&self.files_dir()) {
+            Ok(names) => names,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        let records = match read_names(&self.info_dir()) {
+            Ok(names) => names,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        };
         let mut first_err: Option<std::io::Error> = None;
-        for dir in [self.files_dir(), self.info_dir()] {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let p = entry.path();
-                let r = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
-                if let Err(e) = r {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
+        let mut note = |r: std::io::Result<()>| {
+            if let Err(e) = r {
+                if e.kind() != std::io::ErrorKind::NotFound && first_err.is_none() {
+                    first_err = Some(e);
                 }
             }
+        };
+        // Every payload, listed or orphaned: its record follows only on success.
+        let mut kept: Vec<std::ffi::OsString> = Vec::new();
+        for name in &payloads {
+            let path = self.files_dir().join(name);
+            // `symlink_metadata`, not `is_dir`: a link to a folder is removed
+            // as a link, never as the folder it points at.
+            let is_dir = std::fs::symlink_metadata(&path).map(|m| m.is_dir()).unwrap_or(false);
+            let gone = if is_dir { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            match gone {
+                Ok(()) => {
+                    let mut record = name.clone();
+                    record.push(".trashinfo");
+                    note(std::fs::remove_file(self.info_dir().join(record)));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    kept.push(name.clone());
+                    note(Err(e));
+                }
+            }
+        }
+        // Records whose item is already gone (or never was there) are swept;
+        // a kept item's record stays, so the item stays listed.
+        for record in &records {
+            // compared as bytes, so a name that is not valid UTF-8 still pairs
+            let stem = record.as_encoded_bytes().strip_suffix(b".trashinfo");
+            if let Some(stem) = stem {
+                if kept.iter().any(|name| name.as_encoded_bytes() == stem) {
+                    continue;
+                }
+            }
+            note(std::fs::remove_file(self.info_dir().join(record)));
         }
         match first_err {
             Some(e) => Err(e),
@@ -403,16 +445,47 @@ impl Trash {
     /// `.trashinfo` files). The counterpart of `list`, for the "delete for
     /// good" command in the bin's page.
     pub fn delete(&self, items: &[TrashItem]) -> std::io::Result<()> {
+        let mut first_err: Option<std::io::Error> = None;
         for item in items {
-            if item.trashed_path.is_dir() {
-                std::fs::remove_dir_all(&item.trashed_path)?;
+            let gone = if item.trashed_path.is_dir() {
+                std::fs::remove_dir_all(&item.trashed_path)
             } else {
-                let _ = std::fs::remove_file(&item.trashed_path);
+                std::fs::remove_file(&item.trashed_path)
+            };
+            match gone {
+                // the .trashinfo goes only once the item itself is gone: removing it
+                // after a failed delete would hide a file that is still in files/
+                Ok(()) => {
+                    if let Err(e) = std::fs::remove_file(self.info_dir().join(format!("{}.trashinfo", item.name))) {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
             }
-            let _ = std::fs::remove_file(self.info_dir().join(format!("{}.trashinfo", item.name)));
         }
-        Ok(())
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
+}
+
+/// The names in a directory, or the error that stopped them being read. An
+/// entry that cannot be read is an error too, not silently skipped: `empty`
+/// must not report success for a trash it could not fully see.
+#[cfg(target_os = "linux")]
+fn read_names(dir: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        names.push(entry?.file_name());
+    }
+    Ok(names)
 }
 
 /// An absolute path without resolving links: a relative path is joined to the
@@ -581,6 +654,22 @@ mod linux_tests {
         fs::write(path, text).unwrap();
     }
 
+    /// Root ignores the permission bits the failure tests rely on, so they
+    /// cannot make a delete fail there; they still run for everyone else. The
+    /// effective uid is the one permission checks use (the `Uid:` line in
+    /// `/proc/self/status` is real, effective, saved, filesystem).
+    fn running_as_root() -> bool {
+        fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("Uid:"))
+                    .and_then(|l| l.split_whitespace().nth(2))
+                    .and_then(|n| n.parse::<u32>().ok())
+            })
+            == Some(0)
+    }
+
     #[test]
     fn trash_list_restore_and_empty_work_on_a_real_directory() {
         let (trash, root) = test_trash("roundtrip");
@@ -688,6 +777,102 @@ mod linux_tests {
         assert!(trash.empty().is_ok());
         assert!(trash.list().unwrap().is_empty());
         assert!(trash.files_dir().read_dir().unwrap().next().is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_delete_that_fails_is_reported_and_the_item_stays_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            return;
+        }
+        let (trash, root) = test_trash("delete-fails");
+        let file = root.join("stuck.txt");
+        write_file(&file, "stuck");
+        assert!(trash.trash(&[file])[0].1.is_ok());
+        let items = trash.list().unwrap();
+        assert_eq!(items.len(), 1);
+        // a files/ directory nobody may write to: the item cannot be removed
+        fs::set_permissions(trash.files_dir(), fs::Permissions::from_mode(0o555)).unwrap();
+        let done = trash.delete(&items);
+        fs::set_permissions(trash.files_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(done.is_err());
+        // the failure is not hidden: the item and its .trashinfo are both still there
+        assert!(trash.files_dir().join("stuck.txt").exists());
+        assert!(trash.info_dir().join("stuck.txt.trashinfo").exists());
+        assert_eq!(trash.list().unwrap().len(), 1);
+        // and once it can be removed, deleting for good works as before
+        trash.delete(&items).unwrap();
+        assert!(trash.list().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+#[test]
+    fn an_empty_that_fails_is_reported_and_the_item_stays_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            return;
+        }
+        let (trash, root) = test_trash("empty-fails");
+        let file = root.join("stuck.txt");
+        write_file(&file, "stuck");
+        assert!(trash.trash(&[file])[0].1.is_ok());
+        assert_eq!(trash.list().unwrap().len(), 1);
+        // a files/ directory nobody may write to: the item cannot be removed
+        fs::set_permissions(trash.files_dir(), fs::Permissions::from_mode(0o555)).unwrap();
+        let done = trash.empty();
+        fs::set_permissions(trash.files_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(done.is_err());
+        // the failure is not hidden: the item and its .trashinfo are both still
+        // there, so the item stays listed instead of being orphaned in files/
+        assert!(trash.files_dir().join("stuck.txt").exists());
+        assert!(trash.info_dir().join("stuck.txt.trashinfo").exists());
+        assert_eq!(trash.list().unwrap().len(), 1);
+        // and once it can be removed, emptying works as before
+        trash.empty().unwrap();
+        assert!(trash.list().unwrap().is_empty());
+        assert!(trash.files_dir().read_dir().unwrap().next().is_none());
+        assert!(trash.info_dir().read_dir().unwrap().next().is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_reports_an_unreadable_files_directory_and_keeps_the_records() {
+        let (trash, root) = test_trash("empty-unreadable");
+        trash.ensure_dirs().unwrap();
+        // a record whose item cannot even be looked for: files/ is a plain file,
+        // so reading it fails. That is not an empty trash, and the record must
+        // not be deleted for an item that may still be there.
+        fs::write(
+            trash.info_dir().join("stuck.txt.trashinfo"),
+            format_trashinfo(&root.join("stuck.txt"), "2026-12-11T00:00:00"),
+        )
+        .unwrap();
+        fs::remove_dir(trash.files_dir()).unwrap();
+        fs::write(trash.files_dir(), "not a directory").unwrap();
+        assert!(trash.empty().is_err());
+        assert!(trash.info_dir().join("stuck.txt.trashinfo").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_sweeps_orphans_on_both_sides() {
+        let (trash, root) = test_trash("empty-orphans");
+        trash.ensure_dirs().unwrap();
+        // a payload with no record, a record with no payload, and a listed item
+        write_file(&trash.files_dir().join("orphan.txt"), "orphan");
+        fs::write(
+            trash.info_dir().join("gone.txt.trashinfo"),
+            format_trashinfo(&root.join("gone.txt"), "2026-12-11T00:00:00"),
+        )
+        .unwrap();
+        let file = root.join("listed.txt");
+        write_file(&file, "listed");
+        assert!(trash.trash(&[file])[0].1.is_ok());
+        trash.empty().unwrap();
+        assert!(trash.files_dir().read_dir().unwrap().next().is_none());
+        assert!(trash.info_dir().read_dir().unwrap().next().is_none());
+        assert!(trash.list().unwrap().is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 

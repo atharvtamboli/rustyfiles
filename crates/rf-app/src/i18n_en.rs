@@ -1728,6 +1728,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Yüksek DPI ölçeklendirme davranışını geçersiz kıl. Ölçeklendirmeyi yapan:", "Override high DPI scaling behavior. Scaling performed by:"),
     ("Ayarlar yalnızca sizin hesabınız için kaydedilir. Bu program için tüm kullanıcılara ait ayarlar da var; onları Windows özelliklerinden değiştirebilirsiniz.", "Settings are saved for your account only. This program also has settings for all users; you can change those in Windows properties."),
     ("Ayarlar yalnızca sizin hesabınız için kaydedilir.", "Settings are saved for your account only."),
+    ("Bu program tüm kullanıcılar için yönetici olarak çalıştırılıyor; Windows özelliklerinden kapatabilirsiniz.", "This program runs as administrator for all users; turn it off in Windows properties."),
     ("Nesne adı", "Object name"),
     ("Sahip", "Owner"),
     ("Bu öğenin izin listesi yok: herkes her şeyi yapabilir.", "This item has no permission list: everyone can do everything."),

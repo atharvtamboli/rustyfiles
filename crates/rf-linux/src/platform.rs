@@ -5096,6 +5096,7 @@ pub mod wide {
 }
 
 pub mod window {
+    pub fn hide(_hwnd: isize) {}
     pub fn set_topmost(_hwnd: isize, _on: bool) -> anyhow::Result<()> { Ok(()) }
     pub fn is_topmost(_hwnd: isize) -> bool { false }
     pub fn app_in_front() -> bool { true }
