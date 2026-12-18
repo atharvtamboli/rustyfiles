@@ -14,7 +14,17 @@ public class DesktopFixture {
 '@
 [void][DesktopFixture]::SetProcessDPIAware()
 New-Item -ItemType Directory -Force evidence,fixture-settings | Out-Null
+if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) {
+    try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop } catch { Write-Host 'Using current display mode' }
+}
 $work = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+Write-Host "Work area $work"
+$back = New-Object Windows.Forms.Form
+$back.FormBorderStyle = 'None'
+$back.StartPosition = 'Manual'
+$back.Bounds = $work
+$back.BackColor = [Drawing.Color]::FromArgb(34,54,78)
+$back.Show()
 $forms = @()
 $gif = New-Object Windows.Media.Imaging.GifBitmapEncoder
 function Pump([int]$ms) {
@@ -70,9 +80,12 @@ try {
     Pump 2000
     Frame 'five'
     $probe.StandardInput.WriteLine('status')
+    $probe.StandardInput.Flush()
     $status = $probe.StandardOutput.ReadLineAsync()
-    Pump 300
-    if (!$status.IsCompleted -or $status.Result -ne 'shortcut_failed=false') { throw 'Hotkey registration' }
+    for ($n = 0; $n -lt 30 -and !$status.IsCompleted; $n++) { Pump 100 }
+    $registered = $status.IsCompleted -and $status.Result -eq 'shortcut_failed=false'
+    if ($status.IsCompleted) { Write-Host "Probe response [$($status.Result)]" }
+    if ($probe.HasExited) { throw "Probe stopped before controls, exit $($probe.ExitCode)" }
     foreach ($form in $forms) {
         Write-Host $form.Bounds
         if ($form.Width -ne 300 -or $form.Height -ne 450) { throw 'Unexpected dimensions at 96 DPI' }
@@ -81,6 +94,15 @@ try {
     1..10 | ForEach-Object { Pump 65; Frame }
     Frame 'collapsed'
     if (![DesktopFixture]::IsIconic($forms[4].Handle)) { throw 'Yellow control' }
+    [void][DesktopFixture]::SetCursorPos(($work.Right-12),($work.Top+$work.Height/2))
+    1..9 | ForEach-Object { Pump 65; Frame }
+    $hovered = ![DesktopFixture]::IsIconic($forms[4].Handle)
+    Write-Host "Hover expanded $hovered"
+    if ($hovered) {
+        Frame 'expanded'
+        ClickStrip $forms[4] 33
+        Pump 500
+    }
     ClickStrip $forms[3] 51
     Pump 500
     if (!$forms[3].Bounds.Equals($before[3])) { throw 'Green control' }
@@ -93,9 +115,12 @@ try {
         if (!$forms[$i].Bounds.Equals($before[$i])) { throw "Restore $i" }
     }
     Frame 'restored'
+    if (!$registered) { throw 'No successful registration response' }
+    if (!$hovered) { throw 'Hover did not expand' }
 } finally {
     if ($probe -and !$probe.HasExited) { $probe.StandardInput.Close(); Pump 300 }
     foreach ($form in $forms) { $form.Dispose() }
+    $back.Dispose()
     if ($gif.Frames.Count) {
         $file = [IO.File]::Create("$pwd\evidence\desktop.gif")
         try { $gif.Save($file) } finally { $file.Dispose() }

@@ -19,10 +19,16 @@ fn main() {
         opposite: "Move", restore: "Restore",
     }).unwrap();
     for window in windows { host.open(window); }
+    // Readiness is signalled by the driver after it has seen all five windows.
+    // A Windows PowerShell StreamWriter may send a UTF-8 preamble on the first line.
     for line in io::stdin().lock().lines() {
-        match line.unwrap().as_str() {
+        match line.unwrap().trim_start_matches('\u{feff}') {
             "disable" => host.configure(None),
-            "status" => println!("shortcut_failed={}", shortcut_failed()),
+            "status" => {
+                use std::io::Write;
+                println!("shortcut_failed={}", shortcut_failed());
+                io::stdout().flush().unwrap();
+            }
             _ => break,
         }
     }
