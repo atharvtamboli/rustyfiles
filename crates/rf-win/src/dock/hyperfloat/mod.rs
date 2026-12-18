@@ -573,6 +573,7 @@ impl Worker {
         let diameter = device_px(opts.bubble_size, d.dpi);
         let other = |side| self.floats.iter().enumerate().filter_map(|(j, f)| {
             let b = f.bubble.as_ref()?;
+            if opts.stack && opts.bar && f.motion != Motion::Collapsed { return None; }
             (i != j && f.display == d.handle && b.edge == side).then_some(b.rect)
         }).collect::<Vec<_>>();
         let find = |side| bubble_rect(d.work, side, center, diameter, &other(side));
@@ -636,7 +637,10 @@ impl Worker {
                 // Give confirmation dialogs a normal desktop owner, even if the close is cancelled.
                 let mut old = self.floats.remove(i);
                 old.restore(&self.displays);
-                let _ = super::winops::close_window(old.window);
+                if old.window.is_still() {
+                    // A posted WM_CLOSE lets the application's window procedure cancel or prompt.
+                    unsafe { let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+                }
             }
             strip::TUCK => f.tuck(options, d, Instant::now(), false),
             strip::RESTORE => self.floats.remove(i).restore(&self.displays),
@@ -755,9 +759,9 @@ impl Worker {
                 let mut group: Vec<_> = self.floats.iter_mut().filter(|f| f.display == d.handle && f.edge == side && f.bubble.is_some() && !f.strip.as_ref().is_some_and(|s| s.visible())).collect();
                 group.sort_by_key(|f| f.center);
                 let height = group.len() as i32 * stride;
-                if height > d.work.height() || group.len() < 2 { continue; }
+                if height > d.work.height() || group.is_empty() { continue; }
                 let midpoint = group[group.len() / 2].center;
-                let y = (midpoint - height / 2).clamp(d.work.top, d.work.bottom - height);
+                let y = (midpoint - height / 2 + (stride - diameter) / 2).clamp(d.work.top, d.work.bottom - height);
                 for (index, f) in group.into_iter().enumerate() {
                     let b = f.bubble.as_mut().unwrap();
                     let pos = Rect::from_xywh(b.rect.left, y + index as i32 * stride, diameter, diameter);

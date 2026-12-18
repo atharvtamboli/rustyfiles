@@ -2,12 +2,14 @@
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'Requires hosted Actions desktop' }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, PresentationCore
-Add-Type @'
+Add-Type -ReferencedAssemblies System.Drawing @'
 using System;
 using System.Runtime.InteropServices;
 public class DesktopFixture {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point pt);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
 }
@@ -49,7 +51,8 @@ function Frame([string]$name = '') {
 }
 function ClickStrip($form, $offset) {
     [void][DesktopFixture]::SetCursorPos(($form.Left+$offset),($form.Top-13))
-    Pump 100
+    Pump 180
+    Write-Host "Click $offset on $($form.Text) at $([Windows.Forms.Cursor]::Position), target $([DesktopFixture]::WindowFromPoint([Windows.Forms.Cursor]::Position))"
     [DesktopFixture]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
     Pump 50
     [DesktopFixture]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
@@ -94,27 +97,36 @@ try {
     1..10 | ForEach-Object { Pump 65; Frame }
     Frame 'collapsed'
     if (![DesktopFixture]::IsIconic($forms[4].Handle)) { throw 'Yellow control' }
+    $focusBefore = [DesktopFixture]::GetForegroundWindow()
     [void][DesktopFixture]::SetCursorPos(($work.Right-12),($work.Top+$work.Height/2))
     1..9 | ForEach-Object { Pump 65; Frame }
     $hovered = ![DesktopFixture]::IsIconic($forms[4].Handle)
-    Write-Host "Hover expanded $hovered"
+    $focusKept = $focusBefore -eq [DesktopFixture]::GetForegroundWindow()
+    Write-Host "Hover expanded $hovered, foreground preserved $focusKept"
     if ($hovered) {
         Frame 'expanded'
         ClickStrip $forms[4] 33
         Pump 500
     }
-    ClickStrip $forms[3] 51
-    Pump 500
-    if (!$forms[3].Bounds.Equals($before[3])) { throw 'Green control' }
     ClickStrip $forms[2] 15
-    Pump 500
-    if (!$forms[2].IsDisposed) { throw 'Red control' }
+    Pump 1000
+    $closed = $forms[2].IsDisposed
+    Write-Host "Closed $closed"
+    Frame 'close'
+    ClickStrip $forms[3] 51
+    Pump 800
+    $restored = $forms[3].Bounds.Equals($before[3])
+    Write-Host "Green restored $restored"
+    Frame 'green'
     $probe.StandardInput.WriteLine('disable')
     Pump 800
     foreach ($i in 0,1,4) {
         if (!$forms[$i].Bounds.Equals($before[$i])) { throw "Restore $i" }
     }
     Frame 'restored'
+    if (!$closed) { throw 'Red control' }
+    if (!$restored) { throw 'Green control' }
+    if (!$focusKept) { throw 'Focus changed on hover' }
     if (!$registered) { throw 'No successful registration response' }
     if (!$hovered) { throw 'Hover did not expand' }
 } finally {
