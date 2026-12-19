@@ -5,7 +5,7 @@ use std::{io::{self, BufRead}, time::Duration};
 fn main() {
     let windows: Vec<_> = std::env::args().skip(1)
         .map(|arg| WinRef::of(arg.parse().unwrap()).expect("fixture window")).collect();
-    assert_eq!(windows.len(), 5);
+    assert!((1..=5).contains(&windows.len()));
     let opts = Options {
         hover: true, retract: false, hover_delay: Duration::from_millis(200),
         retract_delay: Duration::from_millis(800), animation: Duration::from_millis(260),

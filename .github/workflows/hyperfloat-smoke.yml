@@ -1,12 +1,13 @@
 name: HyperFloat isolated desktop
 on:
   push:
-    branches: [feature/hyperfloat-v2]
+    branches: [feature/hyperfloat-v2, feature/hyperfloat-compatibility]
     paths:
       - 'crates/rf-win/src/dock/hyperfloat/**'
       - 'crates/rf-win/examples/hyperfloat_probe.rs'
       - '.github/workflows/hyperfloat-smoke.yml'
       - 'scripts/hyperfloat-smoke.ps1'
+      - 'scripts/hyperfloat-custom.ps1'
 permissions:
   contents: read
 jobs:
@@ -30,6 +31,10 @@ jobs:
           cache-on-failure: true
       - run: cargo test --locked -p rf-win --lib dock::hyperfloat
       - run: cargo build --locked -p rf-win --example hyperfloat_probe
+      - shell: powershell
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/hyperfloat-custom.ps1
       - shell: powershell
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}

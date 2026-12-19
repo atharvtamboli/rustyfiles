@@ -1729,6 +1729,8 @@ pub fn main() {
                     let _ = cx.update(|cx| {
                         open_main_window(first, None, None, cx);
                         start_mark("window opened");
+                        // a new install: one question in this window, nothing taken over without it
+                        installer::ask_first_start(cx);
                 fast_start::remember(cx);
                     });
                 })

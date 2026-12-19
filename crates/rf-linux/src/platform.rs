@@ -1964,7 +1964,14 @@ pub mod foldersize {
             let root = tree("sum");
             let s = folder_size(&root, &|| false, &mut |_| {}).unwrap();
             assert_eq!((s.bytes, s.files, s.dirs), (76_000, 3, 3));
-            assert!(s.allocated.is_some_and(|a| a >= s.bytes), "block sizes: {s:?}");
+            // Issue 3919: a compressed filesystem reports fewer allocated bytes than the
+            // files hold. Compare with the blocks the files themselves report.
+            use std::os::unix::fs::MetadataExt as _;
+            let blocks: u64 = ["x.bin", "a/y.bin", "a/b/z.bin"]
+                .iter()
+                .map(|rel| std::fs::metadata(root.join(rel)).unwrap().blocks().saturating_mul(512))
+                .sum();
+            assert_eq!(s.allocated, Some(blocks), "block sizes: {s:?}");
             std::fs::remove_dir_all(&root).unwrap();
         }
 

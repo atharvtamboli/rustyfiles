@@ -478,12 +478,10 @@ fn read_taskbar_for_seed() -> Option<Vec<PinnedApp>> {
 /// The folder next to the pin file that holds the copies of the shortcuts of the taskbar's pins.
 const COPIES: &str = "dock-pins";
 
-/// Copies one of Windows' pin shortcuts (read only) into the dock's own folder. `None` when it cannot be copied.
+/// Copies one of Windows' pin shortcuts (read only) into the dock's own folder, under a free name when that name is taken:
+/// a copy never replaces a file that is there (it may be another pin's own shortcut). `None` when it cannot be copied.
 fn copy_shortcut(from: &std::path::Path, dir: &std::path::Path) -> Option<PathBuf> {
-    let to = dir.join(from.file_name()?);
-    std::fs::create_dir_all(dir).ok()?;
-    std::fs::copy(from, &to).ok()?;
-    Some(to)
+    rf_win::dock::startdrag::copy_link_unique(from, dir)
 }
 
 #[cfg(test)]
@@ -503,6 +501,26 @@ mod tests {
         assert_eq!(std::fs::read(&copy).unwrap(), b"link bytes");
         assert_eq!(std::fs::read(&original).unwrap(), b"link bytes", "the original is untouched");
         assert!(copy_shortcut(&dir.join("missing.lnk"), &copies).is_none(), "a shortcut that is not there gives no copy");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_same_named_shortcut_does_not_replace_the_copy_that_is_there() {
+        let dir = std::env::temp_dir().join(format!("rf-dockpins-copy-same-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = dir.join("one");
+        let second = dir.join("two");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(first.join("App.lnk"), b"first pin").unwrap();
+        std::fs::write(second.join("App.lnk"), b"second pin").unwrap();
+        let copies = dir.join("dock-pins");
+        let first_copy = copy_shortcut(&first.join("App.lnk"), &copies).unwrap();
+        let second_copy = copy_shortcut(&second.join("App.lnk"), &copies).unwrap();
+        assert_eq!(first_copy, copies.join("App.lnk"));
+        assert_eq!(second_copy, copies.join("App (2).lnk"));
+        assert_eq!(std::fs::read(&first_copy).unwrap(), b"first pin", "the copy that was there is untouched");
+        assert_eq!(std::fs::read(&second_copy).unwrap(), b"second pin");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

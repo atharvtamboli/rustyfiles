@@ -1739,7 +1739,8 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             }),
             sw("quick-search", p, s.quick_search, |s, v| s.quick_search = v),
         ),
-        card(p, L::Keyboard, t!("Kısayol"), Some(keys_desc), pill),
+        // (named: the page has two shortcut rows, and both read "Shortcut"; a reader took the second for a duplicate of the first)
+        card(p, L::Keyboard, t!("HyperSearch kısayolu"), Some(keys_desc), pill),
         card(
             p,
             L::FolderSearch,
@@ -1793,7 +1794,7 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             Some(t!("Kısayol ilk çıkarılabilir USB sürücüsünü zorla durdurur; durdurulmuş bir sürücü varsa onu yeniden bağlar. Zorla durdurma yönetici yardımcısını ister")),
             sw("usb-stop-hotkey", p, s.usb_stop_hotkey, |s, v| s.usb_stop_hotkey = v),
         ),
-        card(p, L::Keyboard, t!("Kısayol"), Some(usb_keys_desc), usb_pill),
+        card(p, L::Keyboard, t!("USB sürücüsünü durdurma kısayolu"), Some(usb_keys_desc), usb_pill),
     ]
 }
 

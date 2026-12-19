@@ -158,6 +158,35 @@ fn read_rect(hwnd: HWND) -> Option<Rect> {
     Some(screen_rect(rect))
 }
 
+// Moving an already-sized window must not resend its size on every animation frame.
+fn move_only(hwnd: HWND, r: Rect) {
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, r.left, r.top, 0, 0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+}
+
+fn application_style(ex_style: u32) -> bool {
+    ex_style & WS_EX_TOOLWINDOW.0 == 0 || ex_style & WS_EX_APPWINDOW.0 != 0
+}
+
+// WM_NULL checks the window's message queue without sending input or changing focus.
+// This runs on the worker, with a bounded timeout for unresponsive applications.
+fn responsive(hwnd: HWND) -> bool {
+    unsafe {
+        SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK, 150, None).0 != 0
+    }
+}
+
+fn explain_failure(message: &'static str) {
+    // A dialog on its own thread keeps the Dock and the HyperFloat worker responsive.
+    let _ = std::thread::Builder::new().name("hyperfloat-notice".into()).spawn(move || unsafe {
+        let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
+        let _ = MessageBoxW(None, windows::core::PCWSTR(text.as_ptr()), w!("HyperFloat"), MB_OK | MB_ICONINFORMATION);
+    });
+}
+
 fn place(hwnd: HWND, r: Rect, z: Option<HWND>) -> bool {
     let flags = if z.is_none() { SWP_NOZORDER } else { SET_WINDOW_POS_FLAGS(0) };
     unsafe { SetWindowPos(hwnd, z, r.left, r.top, r.width(), r.height(), flags | SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOOWNERZORDER).is_ok() }
@@ -308,6 +337,7 @@ struct Float {
     must_leave: bool,
     dwell: Dwell,
     ignore_visibility_until: Instant,
+    placement_check: Option<Instant>,
 }
 
 impl Float {
@@ -379,11 +409,11 @@ impl Float {
     fn animate(&mut self, options: &Options, now: Instant) {
         let Motion::Sliding { from, to, start, retract, .. } = self.motion else { return };
         if let Some(frame) = slide(from, to, start, now, options.animation) {
-            let _ = place(self.hwnd(), frame, None);
+            move_only(self.hwnd(), frame);
         } else if retract {
             self.minimize(now);
         } else {
-            let _ = place(self.hwnd(), to, None);
+            move_only(self.hwnd(), to);
             self.motion = Motion::Expanded;
         }
     }
@@ -507,8 +537,14 @@ impl Worker {
                 return false;
             }
         }
-        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
-        if style & WS_SYSMENU.0 == 0 || style & WS_MINIMIZEBOX.0 == 0 {
+        // Chromium, Electron and other custom-frame apps may omit the standard
+        // caption buttons. They can still be ordinary top-level application windows.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        if !application_style(style) {
+            return false;
+        }
+        if !responsive(hwnd) {
+            explain_failure("This application is not responding. HyperFloat left its window unchanged. Wait for it to respond and try again.");
             return false;
         }
         let Some(d) = display_for(window.hwnd, &self.displays) else { return false };
@@ -559,7 +595,9 @@ impl Worker {
             app, tint: Tint::default(), opacity: None, strip: None, moving: None,
             window, owner: self.host, original, floating: pos, display: d.handle, edge: options.edge,
             center: pos.top + pos.height() / 2, bubble: None, motion, pinned: options.pin,
-            yielded: false, visited: false, must_leave: false, dwell: Dwell::default(), ignore_visibility_until: Instant::now() + Duration::from_millis(400),
+            yielded: false, visited: false, must_leave: false, dwell: Dwell::default(),
+            ignore_visibility_until: Instant::now() + Duration::from_millis(400),
+            placement_check: Some(Instant::now() + options.animation + Duration::from_millis(900)),
         };
         self.floats.push(f);
         let i = self.floats.len() - 1;
@@ -826,6 +864,28 @@ impl Worker {
                 continue;
             }
             let hwnd = f.hwnd();
+            if f.placement_check.is_some_and(|at| now >= at) && f.motion == Motion::Expanded {
+                f.placement_check = None;
+                if !responsive(hwnd) {
+                    let mut failed = self.floats.remove(i);
+                    failed.restore(&self.displays);
+                    explain_failure("This application stopped responding during floating. HyperFloat requested its original window placement.");
+                    continue;
+                }
+                if let Some(actual) = read_rect(hwnd) {
+                    // The application can enforce its own minimum dimensions. Track
+                    // the accepted size so dragging, stacking and restoration agree.
+                    if actual.width() > f.floating.width() + device_px(4, d.dpi)
+                        || actual.height() > f.floating.height() + device_px(4, d.dpi)
+                    {
+                        let accepted = fitted_rect(actual, d.work);
+                        move_only(hwnd, accepted);
+                        f.floating = accepted;
+                        f.center = accepted.top + accepted.height() / 2;
+                        log::info!("HyperFloat: application accepted a larger native window");
+                    }
+                }
+            }
             let iconic = unsafe { IsIconic(hwnd).as_bool() };
             if now >= f.ignore_visibility_until {
                 // The taskbar and the application's own caption buttons still work while it floats.
@@ -1019,6 +1079,14 @@ fn run(ready: &AtomicIsize, rx: mpsc::Receiver<Command>, options: Options, label
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_frames_are_allowed_but_tool_windows_are_not() {
+        assert!(application_style(0));
+        assert!(application_style(WS_EX_APPWINDOW.0));
+        assert!(!application_style(WS_EX_TOOLWINDOW.0));
+        assert!(application_style(WS_EX_TOOLWINDOW.0 | WS_EX_APPWINDOW.0));
+    }
 
     #[test]
     fn shortcut_accepts_the_shipped_default_and_legacy_syntax() {

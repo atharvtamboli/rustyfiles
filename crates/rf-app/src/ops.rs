@@ -750,6 +750,22 @@ impl FolderView {
                 });
                 let Ok(Some(made)) = crx.await else { return };
                 let _ = cx.update(|cx| {
+                    // In an Open/Save window pasted text is meant for the file name box (a path copied elsewhere and pasted to
+                    // choose it), not for a new "Pasted text ….txt" beside the file being chosen (issue 3832, there since 1.2.1)
+                    if let Pasted::Text(text) = &made {
+                        let picking = this
+                            .update(cx, |v, cx| {
+                                let picking = v.is_picking();
+                                if picking {
+                                    cx.emit(crate::folder_view::FolderEvent::PickerText(text.clone()));
+                                }
+                                picking
+                            })
+                            .unwrap_or(false);
+                        if picking {
+                            return;
+                        }
+                    }
                     // a link on the clipboard, with HyperDownload installed: offered for download into this folder
                     if let Pasted::Text(text) = &made
                         && crate::hyperdownload::is_link(text.trim())

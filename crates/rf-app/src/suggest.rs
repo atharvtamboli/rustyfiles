@@ -413,6 +413,15 @@ fn turn(item: Item, on: bool, cx: &mut App) {
     }
 }
 
+/// The first start's question answered with Yes (`installer::ask_first_start`): what the rows of Quick setup do, in one go.
+pub(crate) fn open_folders_in_rustyfiles(dialogs: bool, cx: &mut App) {
+    turn(Item::FileManager, true, cx);
+    turn(Item::CatchExplorer, true, cx);
+    if dialogs {
+        turn(Item::Dialogs, true, cx);
+    }
+}
+
 /// Whether Home shows Quick setup.
 pub fn quick_setup_shown(cx: &App) -> bool {
     !cx.global::<Settings>().quick_setup_closed

@@ -468,6 +468,8 @@ pub struct PropsView {
     frame_dark: Option<bool>,
     /// Whether the window was made see-through (Linux Acrylic, `theme::properties_acrylic`), to change it when the setting changes.
     acrylic_seen: bool,
+    /// The window's HyperGlass when the backdrop setting is Glass (it opens on Mica and turns see-through once the engine runs).
+    glass: crate::glass_watch::WindowGlass,
     cancel: Arc<AtomicBool>,
     focus: FocusHandle,
 }
@@ -586,6 +588,7 @@ impl PropsView {
             busy: false,
             frame_dark: None,
             acrylic_seen: crate::theme::properties_acrylic(),
+            glass: Default::default(),
             cancel: Default::default(),
             focus: cx.focus_handle(),
             locked: Lock::Open,
@@ -2348,6 +2351,8 @@ impl Render for PropsView {
             self.acrylic_seen = acrylic;
             window.set_background_appearance(crate::theme::properties_material());
         }
+        // (follows the setting both ways: glass when it is Glass, its Mica back when it is not or the engine gives up)
+        self.glass.sync(crate::theme::window_glass(), p.dark, crate::theme::properties_material(), window, cx, |v: &mut PropsView| &mut v.glass);
         let title = match (self.single(), &self.drive) {
             (_, Some(d)) => format!("{} — {}", crate::places::drive_name(d), t!("Özellikler")),
             (Some(path), None) => format!("{} — {}", file_name(path), t!("Özellikler")),
