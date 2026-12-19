@@ -1947,7 +1947,7 @@ mod tests {
         assert_eq!(ids("").len(), list.addons.len());
         assert_eq!(ids("   ").len(), list.addons.len());
         assert_eq!(ids("HYPERTASK"), ["hypertask"]);
-        assert_eq!(ids("hyper"), ["hyperdownload", "hypertask"]);
+        assert_eq!(ids("hyper"), ["hyperdownload", "hypertask", "hypersnip"]);
         assert!(ids("hyper task download").is_empty(), "every word has to match");
         assert_eq!(ids("task hyper"), ["hypertask"], "in any order");
         assert!(ids("no such add-on anywhere").is_empty());
