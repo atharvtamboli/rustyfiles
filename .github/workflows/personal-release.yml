@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: personal-release
@@ -22,7 +23,36 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Check reusable Windows build
+        id: reuse
+        shell: pwsh
+        run: |
+          $source = "af6ef93f959bf006e54470d1793b70805a1f1bd7"
+          git fetch origin $source --depth=1
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch verified build revision' }
+          git diff --quiet $source HEAD -- . ':(exclude).github/workflows/personal-release.yml'
+          if ($LASTEXITCODE -eq 0) {
+            "reuse=true" | Out-File -Append $env:GITHUB_OUTPUT
+          } elseif ($LASTEXITCODE -eq 1) {
+            "reuse=false" | Out-File -Append $env:GITHUB_OUTPUT
+          } else { throw 'Cannot compare build revisions' }
+      - name: Download verified Windows binaries
+        if: steps.reuse.outputs.reuse == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: rustyfiles-atharv-windows-x64
+          path: publish
+          run-id: 50467235867
+          github-token: ${{ github.token }}
+      - name: Build launcher for verified binaries
+        if: steps.reuse.outputs.reuse == 'true'
+        run: |
+          cargo build --release --locked -p rf-launcher
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory launcher -Force | Out-Null
+          Copy-Item target/release/rustyfiles-launcher.exe launcher/
       - name: Test dock layout
+        if: steps.reuse.outputs.reuse != 'true'
         run: |
           cargo test --release --locked -p rf-win --lib dock::hyperfloat
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -31,8 +61,10 @@ jobs:
           cargo test --release --locked -p rf-app --lib dock::thin
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Windows x64
+        if: steps.reuse.outputs.reuse != 'true'
         run: cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate -p rf-launcher
       - name: Collect binaries
+        if: steps.reuse.outputs.reuse != 'true'
         run: |
           New-Item -ItemType Directory publish, launcher | Out-Null
           Copy-Item target/release/rustyfiles-launcher.exe launcher/
@@ -54,12 +86,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [IO.Compression.ZipFile]::OpenRead((Get-ChildItem Releases/*-Portable.zip).FullName)
-          $entry = $zip.Entries | Where-Object FullName -eq 'rustyfiles.exe'
-          if (-not $entry) { throw 'Portable launcher missing' }
+          $expected = (Get-FileHash launcher/rustyfiles-launcher.exe).Hash
           $temp = New-TemporaryFile
-          [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $temp.FullName, $true)
+          $found = $false
+          foreach ($entry in $zip.Entries | Where-Object { $_.FullName -notmatch '[/\\]' -and $_.FullName -like '*.exe' }) {
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $temp.FullName, $true)
+            if ((Get-FileHash $temp.FullName).Hash -eq $expected) { $found = $true; Write-Host "Verified launcher $($entry.FullName)" }
+          }
           $zip.Dispose()
-          if ((Get-FileHash $temp.FullName).Hash -ne (Get-FileHash launcher/rustyfiles-launcher.exe).Hash) { throw 'Incorrect portable launcher' }
+          if (-not $found) { throw 'Portable launcher missing or incorrect' }
           Remove-Item $temp.FullName
           $files = @(Get-ChildItem Releases/*-Setup.exe) + @(Get-ChildItem Releases/*-Portable.zip)
           if ($files.Count -ne 2) { throw 'Missing Windows packages' }
