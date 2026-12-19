@@ -31,10 +31,11 @@ jobs:
           cargo test --release --locked -p rf-app --lib dock::thin
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Windows x64
-        run: cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate
+        run: cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate -p rf-launcher
       - name: Collect binaries
         run: |
-          New-Item -ItemType Directory publish | Out-Null
+          New-Item -ItemType Directory publish, launcher | Out-Null
+          Copy-Item target/release/rustyfiles-launcher.exe launcher/
           Copy-Item target/release/rustyfiles.exe, target/release/directlook.exe, target/release/rustyfiles-shellguard.exe, target/release/rustyfiles-elevated.exe, target/release/rustyfiles_dialog.dll, LICENSE publish
       - uses: actions/upload-artifact@v4
         with:
@@ -49,8 +50,17 @@ jobs:
           "tag=personal-v$version" | Out-File -Append $env:GITHUB_OUTPUT
           dotnet tool install -g vpk --version 1.2.161
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          vpk pack -u rustyfiles-atharv -v $version -p publish -e rustyfiles.exe --packTitle "RustyFiles - Atharv Edition" --packAuthors "Özer Güzel, Atharv Tamboli" -i crates/rf-app/assets/rustyfiles.ico -s crates/rf-app/assets/splash.gif --splashProgressColor "#ff6a1a"
+          vpk pack -u rustyfiles-atharv -v $version -p publish -e rustyfiles.exe --packTitle "RustyFiles - Atharv Edition" --packAuthors "Özer Güzel, Atharv Tamboli" -i crates/rf-app/assets/rustyfiles.ico -s crates/rf-app/assets/splash.gif --splashProgressColor "#ff6a1a" --signParallel 1 --signTemplate "powershell -NoProfile -ExecutionPolicy Bypass -File ${{ github.workspace }}/scripts/vpk-sign.ps1 ${{ github.workspace }}/launcher/rustyfiles-launcher.exe {{file}}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Get-ChildItem Releases/*-Portable.zip).FullName)
+          $entry = $zip.Entries | Where-Object FullName -eq 'rustyfiles.exe'
+          if (-not $entry) { throw 'Portable launcher missing' }
+          $temp = New-TemporaryFile
+          [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $temp.FullName, $true)
+          $zip.Dispose()
+          if ((Get-FileHash $temp.FullName).Hash -ne (Get-FileHash launcher/rustyfiles-launcher.exe).Hash) { throw 'Incorrect portable launcher' }
+          Remove-Item $temp.FullName
           $files = @(Get-ChildItem Releases/*-Setup.exe) + @(Get-ChildItem Releases/*-Portable.zip)
           if ($files.Count -ne 2) { throw 'Missing Windows packages' }
           $files | ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() )  $($_.Name)" } |
