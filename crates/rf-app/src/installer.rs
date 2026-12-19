@@ -661,12 +661,29 @@ const DAY_MS: i64 = 24 * 3600 * 1000;
 /// The "buy me a coffee" strip: after two weeks and 40 starts, then again some weeks after each
 /// answer, until turned off. Never on the same day as the star strip.
 pub fn donate_due(s: &crate::settings::Settings) -> bool {
-    let now = chrono::Utc::now().timestamp_millis();
-    if s.donate_never || star_due(s) || s.first_start_ms == 0 || s.starts < 40 {
+    donate_due_at(s, chrono::Utc::now().timestamp_millis())
+}
+
+fn donate_due_at(s: &crate::settings::Settings, now: i64) -> bool {
+    if s.donate_never || star_due(s) || s.first_start_ms == 0 {
         return false;
+    }
+    if s.starts < 40 {
+        return stuck_count_due(s, now);
     }
     let first = s.first_start_ms + 14 * DAY_MS;
     now >= first.max(s.donate_next_ms)
+}
+
+/// An install from before this had a count of starts that stood still while it ran in the background (`count_window_from_none`
+/// has the reason): 2026-12-20, about when that was fixed.
+const COUNT_FIXED_MS: i64 = 1_797_724_800_000;
+
+/// The coffee strip for an install whose count stood still: it runs in the background, is two weeks old, was never shown the strip
+/// and could not reach the 40 starts. It gets the strip once without them (the user, 2026-12-19); after its answer the usual rule
+/// holds, with a count that moves again. An install made after the fix is not one of these.
+fn stuck_count_due(s: &crate::settings::Settings, now: i64) -> bool {
+    s.donate_seen == 0 && s.run_in_background && s.first_start_ms < COUNT_FIXED_MS && now >= s.first_start_ms + 14 * DAY_MS
 }
 
 /// How long the strip stays away after an answer: longer after a coffee than after "later".
@@ -676,12 +693,13 @@ pub fn donate_answered(s: &mut crate::settings::Settings, donated: bool) {
     s.donate_seen = s.donate_seen.saturating_add(1);
 }
 
-/// Counted at each start of the app (not for test copies or a dialog-only start). The very first start of a new install also
-/// makes rustyfiles the file manager (`first_start_defaults`).
+/// Counted at each start of the app that opens a window (not for test copies or a dialog-only start). The very first start of a
+/// new install also asks whether folders open in rustyfiles (`ask_first_start`).
 pub fn count_start(cx: &mut gpui_kit::App) {
     if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some() {
         return;
     }
+    START_COUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
     let now = chrono::Utc::now().timestamp_millis();
     let first = cx.global::<crate::settings::Settings>().first_start_ms == 0;
     crate::settings::update(cx, |s| {
@@ -693,6 +711,27 @@ pub fn count_start(cx: &mut gpui_kit::App) {
     if first {
         FIRST_START_ASK.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// The window of a start that [`count_start`] counted is about to open: its opening is not counted a second time.
+static START_COUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a main window that opens while none is open is one more start. Pure.
+fn window_counts_as_a_start(test_copy: bool, start_just_counted: bool) -> bool {
+    !test_copy && !start_just_counted
+}
+
+/// A main window opens while none was open: one more start, for a copy that waits in the notification area or started at sign-in
+/// with no window. There a window opens with no new process, so `starts` stood still, and the star and coffee strips, which wait
+/// for 30 and 40 starts ([`star_due`], [`donate_due`]), never came. That is nearly everyone since running in the background became
+/// the default (1.2.2): the strips were seen by far fewer people from then on. A window opening beside an open one is not a start,
+/// as a second tab never was.
+pub fn count_window_from_none(cx: &mut gpui_kit::App) {
+    let test_copy = std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some();
+    if !window_counts_as_a_start(test_copy, START_COUNTED.swap(false, std::sync::atomic::Ordering::Relaxed)) {
+        return;
+    }
+    crate::settings::update(cx, |s| s.starts = s.starts.saturating_add(1));
 }
 
 /// Whether the first start asks to take over folders: not for a portable copy (it leaves the registry alone), not when another
@@ -783,7 +822,7 @@ mod tests {
         }
     }
 
-    use super::{DAY_MS, RATE_LIMIT_WAIT, build_stamp, donate_answered, donate_due, is_beta, is_rate_limit, rate_limit_left, star_due, takes_betas, asks_at_first_start, ticks_dialogs, within};
+    use super::{DAY_MS, RATE_LIMIT_WAIT, build_stamp, donate_answered, donate_due, is_beta, is_rate_limit, rate_limit_left, star_due, takes_betas, asks_at_first_start, ticks_dialogs, window_counts_as_a_start, within};
 
     #[test]
     fn the_first_question_ticks_the_open_save_dialogs_unless_the_user_turned_them_off() {
@@ -812,6 +851,40 @@ mod tests {
     fn the_build_stamp_reads_year_first() {
         let when = chrono::DateTime::from_timestamp(1_793_000_000, 0).unwrap();
         assert_eq!(build_stamp(&when), "2026.10.26 07:33");
+    }
+
+    /// An install whose count of starts stood still in the background gets the coffee strip once without the 40 starts.
+    #[test]
+    fn an_install_with_a_stuck_count_gets_the_coffee_strip_once() {
+        let fixed = super::COUNT_FIXED_MS;
+        let mut s = crate::settings::Settings::default();
+        s.star_asked = true;
+        s.run_in_background = true;
+        s.starts = 3;
+        s.first_start_ms = fixed - 20 * DAY_MS;
+        assert!(super::donate_due_at(&s, fixed), "two weeks old, in the background, never shown");
+        assert!(!super::donate_due_at(&s, s.first_start_ms + 13 * DAY_MS), "not two weeks yet");
+        // answered: the usual rule from here (40 starts, and the wait after the answer)
+        s.donate_seen = 1;
+        assert!(!super::donate_due_at(&s, fixed));
+        s.donate_seen = 0;
+        s.run_in_background = false;
+        assert!(!super::donate_due_at(&s, fixed), "its count always moved");
+        s.run_in_background = true;
+        s.first_start_ms = fixed + DAY_MS;
+        assert!(!super::donate_due_at(&s, fixed + 30 * DAY_MS), "installed after the fix: counts as everyone");
+        s.first_start_ms = fixed - 20 * DAY_MS;
+        s.donate_never = true;
+        assert!(!super::donate_due_at(&s, fixed));
+    }
+
+    /// A window that comes up from nothing is a start for the strips' count, except the window of a start already counted and
+    /// anything in a test copy.
+    #[test]
+    fn a_window_from_nothing_is_one_more_start() {
+        assert!(window_counts_as_a_start(false, false), "the tray copy shows its window again");
+        assert!(!window_counts_as_a_start(false, true), "the window of the start count_start counted");
+        assert!(!window_counts_as_a_start(true, false), "a test copy counts nothing");
     }
 
     /// A new install asks to take over folders, unless it is a portable copy or another file manager opens them already.
@@ -888,6 +961,8 @@ mod tests {
     fn coffee_strip_now_and_then() {
         let now = chrono::Utc::now().timestamp_millis();
         let mut s = crate::settings::Settings::default();
+        // (a copy that does not run in the background: its count of starts always moved)
+        s.run_in_background = false;
         s.star_asked = true;
         s.first_start_ms = now - 15 * DAY_MS;
         s.starts = 39;

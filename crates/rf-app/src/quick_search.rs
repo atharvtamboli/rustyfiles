@@ -722,23 +722,10 @@ fn forget_in(map: &mut HashMap<String, Use>, picks: &mut Picks, key: Option<&str
 // ---------------------------------------------------------------------------------------------
 // Matching and ranking (pure)
 
-/// Lower case without Turkish / accented letters' marks: "Şarkı" and "sarki" match.
+/// Lower case without Turkish / accented letters' marks, through the shared search folding:
+/// "Şarkı" and "sarki" match, and an Arabic name folds the way the folder filter folds it.
 pub fn fold(s: &str) -> String {
-    s.chars()
-        .flat_map(char::to_lowercase)
-        .filter(|c| *c != '\u{307}')
-        .map(|c| match c {
-            'ş' => 's',
-            'ğ' => 'g',
-            'ü' | 'û' => 'u',
-            'ö' => 'o',
-            'ç' => 'c',
-            'ı' | 'î' => 'i',
-            'â' | 'á' | 'à' | 'ä' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            c => c,
-        })
-        .collect()
+    rf_core::entry::fold_search(s)
 }
 
 /// How well `name` matches the folded query `q`: whole name, start, start of a word, anywhere.

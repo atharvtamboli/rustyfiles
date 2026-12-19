@@ -57,7 +57,7 @@
 > "Trojan:Win32/Wacatac.B!ml"). C'est un faux positif.** Il s'agit d'une estimation par apprentissage automatique concernant le petit
 > lanceur que l'installateur (Velopack) place à côté de l'application. Depuis la 1.1.6, ce lanceur est le nôtre, compilé à partir de ce dépôt (`crates/rf-launcher`), dans l'installateur, dans le zip portable
 > et dans chaque copie mise à jour. Nous attendons toujours un certificat de signature de code de SignPath Foundation pour signer chaque
-> version. Les fichiers ont été signalés à Microsoft. Détails et suivi dans [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200).
+> version. Les fichiers ont été signalés à Microsoft. Détails et suivi dans [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200). Si Defender ou votre navigateur supprime le téléchargement, essayez le [miroir SourceForge](https://sourceforge.net/projects/rustyfiles/) : plusieurs personnes rapportent que la même version s'y télécharge sans l'avertissement.
 
 > [!IMPORTANT]
 > **Téléchargez rustyfiles uniquement depuis les [Releases](https://github.com/gelenmedya/rustyfiles/releases) de ce dépôt, depuis

@@ -3,6 +3,8 @@ on:
   push:
     branches: [feature/hyperfloat-v2, feature/hyperfloat-compatibility]
     paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'crates/rf-win/src/dock/hyperfloat/**'
       - 'crates/rf-win/examples/hyperfloat_probe.rs'
       - '.github/workflows/hyperfloat-smoke.yml'

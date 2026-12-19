@@ -57,7 +57,7 @@
 > "Trojan:Win32/Wacatac.B!ml"). É um falso positivo.** É uma estimativa por aprendizado de máquina sobre o pequeno inicializador que o
 > instalador (Velopack) coloca ao lado do app. Desde a 1.1.6 esse inicializador é o nosso, compilado a partir deste repositório (`crates/rf-launcher`), no instalador, no zip portátil
 > e em cada cópia atualizada. Continuamos aguardando um certificado de assinatura de código da SignPath Foundation para assinar
-> cada versão. Os arquivos foram enviados à Microsoft. Detalhes e novidades em [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200).
+> cada versão. Os arquivos foram enviados à Microsoft. Detalhes e novidades em [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200). Se o Defender ou o navegador remover o download, tente o [espelho no SourceForge](https://sourceforge.net/projects/rustyfiles/): várias pessoas relatam que a mesma versão é baixada por lá sem o aviso.
 
 > [!IMPORTANT]
 > **Baixe o rustyfiles somente pelas [Releases](https://github.com/gelenmedya/rustyfiles/releases) deste repositório, em [rustyfiles.com](https://rustyfiles.com) (que leva até aqui), pelo seu [bucket do Scoop](https://github.com/gelenmedya/scoop-rustyfiles) ou pelo [espelho no SourceForge](https://sourceforge.net/projects/rustyfiles/).**

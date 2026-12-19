@@ -1466,7 +1466,7 @@ impl FolderView {
                 v.push(item(MENU_EXTRACT_HERE, t!("Buraya çıkar")));
                 v.push(item(MENU_EXTRACT_SMART, t!("Akıllı çıkar")));
                 if items.len() == 1 {
-                    v.push(item(MENU_EXTRACT_TO, &format!("{} {}\\", t!("Klasöre çıkar:"), archive_stem(&items[0]))));
+                    v.push(item(MENU_EXTRACT_TO, &format!("{} {}{}", t!("Klasöre çıkar:"), archive_stem(&items[0]), std::path::MAIN_SEPARATOR)));
                 } else {
                     v.push(item(MENU_EXTRACT_TO, t!("Her birini kendi klasörüne çıkar")));
                 }

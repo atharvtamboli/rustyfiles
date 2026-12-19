@@ -57,7 +57,7 @@
 > positivo.** Es una estimación por aprendizaje automático sobre el pequeño lanzador que el instalador (Velopack) coloca junto a la
 > aplicación. Desde la 1.1.6 ese lanzador es uno propio, compilado desde este repositorio (`crates/rf-launcher`), en el instalador, en el zip portátil y
 > en cada copia actualizada. Seguimos esperando un certificado de firma de código de SignPath Foundation para firmar cada versión. Los archivos se han notificado a
-> Microsoft. Detalles y novedades en [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200).
+> Microsoft. Detalles y novedades en [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200). Si Defender o tu navegador eliminan la descarga, prueba el [espejo en SourceForge](https://sourceforge.net/projects/rustyfiles/): varias personas cuentan que la misma versión se descarga allí sin el aviso.
 
 > [!IMPORTANT]
 > **Obtén rustyfiles solo desde las [Releases](https://github.com/gelenmedya/rustyfiles/releases) de este repositorio, desde

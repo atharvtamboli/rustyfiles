@@ -194,11 +194,34 @@ impl TagStore {
         self.items.iter().filter(|(k, _)| roots.iter().any(|r| is_at_or_under(k, r))).map(|(_, v)| v.path.clone()).collect()
     }
 
-    /// Keep tags when a file is renamed/moved inside the app.
+    /// Keep tags when a file is renamed/moved inside the app. A folder takes what is tagged
+    /// inside it along: renaming the folder alone left those items under the old path, where
+    /// no lookup reached them and the gone-item prune later forgot them for good.
     pub fn moved(&mut self, from: &Path, to: &Path) {
-        if let Some(mut v) = self.items.remove(&key(from)) {
-            v.path = to.to_path_buf();
-            self.items.insert(key(to), v);
+        let from_key = key(from);
+        // (the place inside the folder is read off the spelling, segment by segment, so the
+        // item keeps its own letter case below the new name)
+        let depth = from_key.split('\\').filter(|c| !c.is_empty()).count();
+        let keys: Vec<String> = self.items.keys().filter(|k| is_at_or_under(k, &from_key)).cloned().collect();
+        for k in keys {
+            let Some(mut v) = self.items.remove(&k) else { continue };
+            let spelled = v.path.to_string_lossy();
+            // (a long path's verbatim prefix is not a segment, as `key` reads it)
+            let spelled = spelled.strip_prefix(r"\\?\").filter(|r| !r.starts_with("UNC\\")).unwrap_or(&spelled).to_string();
+            let inside: Vec<&str> = spelled.split(['\\', '/']).filter(|c| !c.is_empty()).skip(depth).collect();
+            v.path = if inside.is_empty() {
+                to.to_path_buf()
+            } else {
+                PathBuf::from(format!("{}\\{}", to.to_string_lossy().trim_end_matches(['\\', '/']), inside.join("\\")))
+            };
+            // a stale item already at the new place keeps its tags too, as in `rekey`
+            let e = self.items.entry(key(&v.path)).or_insert_with(|| Tagged { path: v.path.clone(), tags: Vec::new() });
+            e.path = v.path;
+            for t in v.tags {
+                if !e.tags.contains(&t) {
+                    e.tags.push(t);
+                }
+            }
         }
     }
 
@@ -373,6 +396,18 @@ mod tests {
         assert_eq!(s.tagged_in(Path::new(r"C:\Work")).next().unwrap().tags, [1, 3]);
         assert_eq!(names(r"C:\Work\Sub"), ["deep.txt"]);
         assert!(names(r"C:\Nothing").is_empty() && names(r"E:\").is_empty());
+    }
+
+    #[test]
+    fn renaming_a_folder_keeps_the_tags_of_what_is_inside_it() {
+        let p = |x: &str| PathBuf::from(x);
+        let mut s = TagStore::default();
+        s.toggle(&[p(r"C:\Work"), p(r"C:\Work\a.txt"), p(r"C:\Work\Sub\deep.txt"), p(r"\\?\C:\Work\long.txt"), p(r"C:\Workshop\b.txt")], 5);
+        s.moved(Path::new(r"c:\work"), Path::new(r"C:\Jobs"));
+        let mut now: Vec<String> = s.paths_with(5).iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        now.sort();
+        assert_eq!(now, [r"C:\Jobs", r"C:\Jobs\Sub\deep.txt", r"C:\Jobs\a.txt", r"C:\Jobs\long.txt", r"C:\Workshop\b.txt"]);
+        assert!(s.has(Path::new(r"C:\Jobs\a.txt"), 5) && !s.has(Path::new(r"C:\Work\a.txt"), 5));
     }
 
     #[test]

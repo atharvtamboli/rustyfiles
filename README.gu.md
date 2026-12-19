@@ -54,6 +54,9 @@
   <sub>આ એક જ વ્યક્તિ દ્વારા વિકસાવવામાં આવે છે. જો rustyfiles તમારું રોજિંદું ફાઇલ મેનેજર બની જાય, તો કોઈપણ સહયોગ મદદરૂપ થશે.</sub>
 </p>
 
+> [!WARNING]
+> **Microsoft Defender અને કેટલાક અન્ય એન્ટીવાયરસ પ્રોગ્રામ ડાઉનલોડને ટ્રોજન તરીકે બતાવી શકે છે. આ ખોટી ચેતવણી (false positive) છે.** જો Defender અથવા તમારું બ્રાઉઝર ડાઉનલોડ કરેલી ફાઇલ દૂર કરે, તો [SourceForge મિરર](https://sourceforge.net/projects/rustyfiles/) અજમાવો: ઘણા લોકોએ જણાવ્યું છે કે એ જ રિલીઝ ત્યાંથી ચેતવણી વિના ડાઉનલોડ થાય છે. વિગતો: [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200).
+
 > [!IMPORTANT]
 > **rustyfiles ફક્ત આ રિપોઝીટરીના [Releases](https://github.com/gelenmedya/rustyfiles/releases),
 > [rustyfiles.com](https://rustyfiles.com) (જે અહીં લિંક કરે છે) અથવા તેના [Scoop બકેટ](https://github.com/gelenmedya/scoop-rustyfiles) પરથી જ મેળવો.**

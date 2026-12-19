@@ -55,7 +55,32 @@
           "size": 13490761
         }
       },
-      "icon": "https://raw.githubusercontent.com/gelenmedya/hypertask/main/assets/hypertask.ico"
+      "icon": "https://raw.githubusercontent.com/gelenmedya/hypertask/main/assets/hypertask-256.png"
+    },
+    {
+      "id": "hypersnip",
+      "name": "HyperSnip",
+      "version": "0.1.0",
+      "license": "MIT",
+      "by": "rustyfiles",
+      "experimental": true,
+      "source": "https://github.com/gelenmedya/hypersnip",
+      "files": {
+        "x64": {
+          "url": "https://github.com/gelenmedya/hypersnip/releases/download/v0.1.0/hypersnip-0.1.0-x64.zip",
+          "sha256": "db2bc60e0bf25fc1e443df621fd4026d40d92363e537b328a254239e56ef241e",
+          "size": 12746215
+        },
+        "arm64": {
+          "url": "https://github.com/gelenmedya/hypersnip/releases/download/v0.1.0/hypersnip-0.1.0-arm64.zip",
+          "sha256": "8d54b3a27f52d39d6dbd62db87adb8d329851449e96f9d311cc8309a5f29f0d1",
+          "size": 12064723
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/gelenmedya/hypersnip/main/assets/hypersnip-256.png",
+      "summary": "Screen snips you can mark up before you copy them: arrows, shapes, text, numbers, blur and pixelate, spotlight, crop",
+      "description": "A region, the window under the pointer or the whole screen, over every monitor. Before it is copied or saved, the snip stays editable: arrows, lines, rectangles, ellipses, text, pencil, marker, numbered markers, censoring (pixelate, blur or solid), spotlight, crop and a colour picker, with undo. The picture is drawn at the screen's real pixels and saved as PNG, JPEG or WebP. It grows from rustyfiles' built-in snip; pinning, history and text recognition come next.",
+      "usage": "Open it with the Open button: it stays in the tray (Snip, Snip after a delay, Settings, Quit). A hotkey can be set in its Settings. After choosing an area, pick a tool on the bar beside it, then Copy or Save."
     },
     {
       "id": "inalterm",

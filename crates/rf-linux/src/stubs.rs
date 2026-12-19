@@ -508,8 +508,11 @@ pub mod dock {
     }
     pub mod startrecent {
         use std::path::PathBuf;
-        pub fn recent_dir() -> Option<PathBuf> { None }
-        pub fn recent_tracking_on() -> bool { false }
+        // (Linux: the folder of the desktop's recently-used.xbel, watched so Home's Recent follows it)
+        pub fn recent_dir() -> Option<PathBuf> { crate::recent::dir() }
+        /// Whether the system keeps a list of recent items. Home's note for "off" sends the user to Windows Settings, which is
+        /// no advice on Linux, where the desktop's programs write `recently-used.xbel` themselves: the note stays away.
+        pub fn recent_tracking_on() -> bool { true }
     }
     pub mod startuser {
         pub fn current_sid() -> Option<String> { None }
@@ -771,8 +774,10 @@ pub mod localized {
     pub fn expand_env(s: &str) -> String { s.to_string() }
     pub fn is_network(p: &Path) -> bool { crate::drives::is_network_path(p) }
     pub fn is_known(_p: &Path) -> bool { false }
-    pub fn folder_label(_p: &Path, _attrs: Option<u32>) -> Option<std::sync::Arc<str>> { None }
-    pub fn label_if_known(_p: &Path) -> Option<std::sync::Arc<str>> { None }
+    // (a network place GVfs connected is "docs on nas" in the breadcrumb and the tab title, not its mount folder's
+    // "smb-share:server=nas,share=docs")
+    pub fn folder_label(p: &Path, _attrs: Option<u32>) -> Option<std::sync::Arc<str>> { crate::gvfs::mount_label(p).map(Into::into) }
+    pub fn label_if_known(p: &Path) -> Option<std::sync::Arc<str>> { crate::gvfs::mount_label(p).map(Into::into) }
     pub fn warm<I: IntoIterator<Item = PathBuf>>(_dirs: I) -> usize { 0 }
 }
 
@@ -846,7 +851,8 @@ pub mod network {
         assert_eq!(wifi_rate("Connected to x\n\trx bitrate: 150.0 MBit/s\n\ttx bitrate: 135.0 MBit/s MCS 6\n"), Some(135));
         assert_eq!(wifi_rate("Not connected.\n"), None);
     }
-    pub fn network_shortcuts() -> Vec<(String, PathBuf)> { Vec::new() }
+    /// Linux: the network places GVfs has connected ("docs on nas"), in the sidebar's Network section.
+    pub fn network_shortcuts() -> Vec<(String, PathBuf)> { crate::gvfs::mounts() }
     pub fn map_drive_dialog(_owner: isize) {}
     pub fn disconnect_drive_dialog(_owner: isize) {}
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1011,21 +1017,6 @@ pub mod propcols {
     }
 }
 
-pub mod props {
-    use std::path::Path;
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct Editable {
-        pub title: String,
-        pub subject: String,
-        pub tags: String,
-        pub comment: String,
-        pub authors: String,
-    }
-    pub fn media_props(_path: &Path) -> Vec<(&'static str, String)> { Vec::new() }
-    pub fn editable(_path: &Path) -> Option<Editable> { None }
-    pub fn set_editable(_path: &Path, _old: &Editable, _new: &Editable) -> anyhow::Result<()> { Ok(()) }
-}
-
 pub mod recycle_settings {
     pub struct SystemBinSettings;
     impl rf_core::recycle_bin::BinSettingsStore for SystemBinSettings {
@@ -1148,9 +1139,43 @@ pub mod sendto {
     }
     pub fn folder() -> Option<PathBuf> { None }
     pub fn targets() -> Vec<Target> { Vec::new() }
-    pub fn send(_owner: isize, _target: &std::path::Path, _paths: &[PathBuf]) -> anyhow::Result<()> { Ok(()) }
+    /// Linux has no SendTo folder ([`targets`] is empty): what the menu's "Send to" offers here are the removable and network
+    /// drives, folders, and the items are copied into the one clicked. A name that is taken there keeps both (Windows' drop asks
+    /// first; with no one to ask, nothing on the stick is replaced). It did nothing and said nothing before.
+    pub fn send(_owner: isize, target: &std::path::Path, paths: &[PathBuf]) -> anyhow::Result<()> {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        anyhow::ensure!(target.is_dir(), "{} is no folder to copy into", target.display());
+        let mut tracker = crate::fileops::Tracker::new(Box::new(|_, _, _| {}), Arc::new(AtomicBool::new(false)));
+        tracker.ask = Some(Box::new(|conflicts| Some(vec![crate::fastcopy::Resolve::KeepBoth; conflicts.len()])));
+        crate::ops::transfer(crate::fileops::Transfer::Copy, paths, target, &tracker)?;
+        Ok(())
+    }
     pub fn drop_on(_owner: isize, _target: &std::path::Path, _paths: &[PathBuf]) -> anyhow::Result<()> {
         anyhow::bail!("drop_on not implemented on Linux yet")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn sending_copies_into_the_drive_and_a_taken_name_keeps_both() {
+            let root = std::env::temp_dir().join(format!("rf-sendto-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let (here, stick) = (root.join("here"), root.join("stick"));
+            std::fs::create_dir_all(here.join("folder")).unwrap();
+            std::fs::create_dir_all(&stick).unwrap();
+            std::fs::write(here.join("a.txt"), b"new").unwrap();
+            std::fs::write(here.join("folder/inner.txt"), b"x").unwrap();
+            std::fs::write(stick.join("a.txt"), b"old").unwrap();
+            super::send(0, &stick, &[here.join("a.txt"), here.join("folder")]).unwrap();
+            // the stick's own a.txt is kept, the sent one is beside it; the originals stay
+            assert_eq!(std::fs::read(stick.join("a.txt")).unwrap(), b"old");
+            let names: Vec<String> = std::fs::read_dir(&stick).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            assert_eq!(names.len(), 3, "{names:?}");
+            assert!(stick.join("folder/inner.txt").exists() && here.join("a.txt").exists());
+            assert!(super::send(0, &stick.join("a.txt"), &[here.join("a.txt")]).is_err());
+            std::fs::remove_dir_all(&root).unwrap();
+        }
     }
 }
 
@@ -1833,59 +1858,6 @@ pub mod convert_audio {
     }
 }
 
-pub mod convert_documents {
-    use std::path::PathBuf;
-    use std::sync::atomic::AtomicBool;
-    use rf_convert::{PictureFormat, PictureOptions};
-    use crate::convert::Outcome;
-
-    pub struct PdfMade {
-        pub path: PathBuf,
-        pub skipped: Vec<(PathBuf, String)>,
-        pub pages: usize,
-    }
-
-    pub struct PagesOutcome {
-        pub source: PathBuf,
-        pub result: anyhow::Result<Vec<PathBuf>>,
-    }
-
-    pub fn pictures_to_pdf(
-        _sources: &[PathBuf],
-        _options: &PictureOptions,
-        _cancel: &AtomicBool,
-        _progress: &(dyn Fn(u32, u32, &str) + Sync),
-    ) -> anyhow::Result<Option<PdfMade>> {
-        anyhow::bail!("document conversion is not implemented on Linux yet")
-    }
-
-    pub fn pictures_to_pdfs(
-        sources: &[PathBuf],
-        _options: &PictureOptions,
-        _cancel: &AtomicBool,
-        _progress: &(dyn Fn(u32, u32, &str) + Sync),
-    ) -> Vec<Outcome> {
-        sources.iter().map(|s| Outcome {
-            source: s.clone(),
-            result: Err(anyhow::anyhow!("document conversion is not implemented on Linux yet")),
-        }).collect()
-    }
-
-    pub fn pdf_pages(
-        sources: &[PathBuf],
-        _format: PictureFormat,
-        _options: &PictureOptions,
-        _dpi: u32,
-        _cancel: &AtomicBool,
-        _progress: &(dyn Fn(u32, u32, &str) + Sync),
-    ) -> Vec<PagesOutcome> {
-        sources.iter().map(|s| PagesOutcome {
-            source: s.clone(),
-            result: Err(anyhow::anyhow!("PDF conversion is not implemented on Linux yet")),
-        }).collect()
-    }
-}
-
 pub mod convert_video {
     pub fn encoders() -> rf_convert::Encoders { rf_convert::Encoders::default() }
     pub fn encoders_cached() -> rf_convert::Encoders { rf_convert::Encoders::default() }
@@ -1918,11 +1890,6 @@ pub mod embedded_thumb {
     pub fn thumbnail(_path: &Path, _size: u32) -> Option<Bgra> { None }
 }
 
-pub mod tr {
-    pub fn set_translator(_f: fn(&'static str) -> &'static str) {}
-    pub fn tr(text: &'static str) -> &'static str { text }
-}
-
 pub mod wt_profiles {
     use crate::thumbs::Bgra;
     #[derive(Clone)]
@@ -1933,57 +1900,6 @@ pub mod wt_profiles {
         pub icon: Option<Bgra>,
     }
     pub fn profiles(_px: u32) -> Vec<Profile> { Vec::new() }
-}
-
-pub mod sftp {
-    use std::path::Path;
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct SftpUrl {
-        pub host: String,
-        pub port: u16,
-        pub user: Option<String>,
-        pub path: String,
-    }
-
-    pub fn is_sftp(p: &Path) -> bool {
-        p.to_str().is_some_and(|s| s.len() > 7 && s.as_bytes()[..7].eq_ignore_ascii_case(b"sftp://"))
-    }
-
-    impl SftpUrl {
-        pub fn parse(_s: &str) -> Option<SftpUrl> { None }
-        pub fn user_name(&self) -> String { self.user.clone().unwrap_or_default() }
-        pub fn target(&self) -> String { format!("{}@{}:{}", self.user_name(), self.host, self.port) }
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum Question {
-        UnknownKey { target: String, algorithm: String, fingerprint: String },
-        Password { target: String, wrong: bool, keys: bool },
-    }
-
-    impl Question {
-        pub fn encode(&self) -> String { String::new() }
-        pub fn decode(_error: &str) -> Option<Question> { None }
-    }
-
-    #[derive(Debug, Clone)]
-    pub struct Fetched {
-        pub path: std::path::PathBuf,
-        pub left_out: Vec<String>,
-    }
-
-    pub fn set_password(_target: &str, _password: String) {}
-    pub fn trust(_target: &str, _fingerprint: &str) -> std::io::Result<()> { Ok(()) }
-    pub fn local_name_ok(name: &str) -> bool {
-        !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
-    }
-    pub fn move_into(_urls: &[String], _dir_url: &str) -> std::io::Result<()> {
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "SFTP is not implemented on Linux yet"))
-    }
-    pub fn list(_url: &str) -> std::io::Result<Vec<rf_core::Entry>> {
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "SFTP is not implemented on Linux yet"))
-    }
 }
 
 pub mod cursor_blur {
@@ -2022,41 +1938,28 @@ pub mod fp_guard {
     pub fn taken_away() -> u32 { 0 }
 }
 
-pub mod openwith {
-    use std::path::PathBuf;
-    use crate::ctxmenu::ShellIcon;
-
-    #[derive(Clone)]
-    pub struct App {
-        pub name: String,
-        /// (as on Windows, where a row is opened by the handler's identity: `rf_win::openwith::App::id`)
-        pub id: String,
-        pub icon_location: String,
-        pub icon_index: i32,
-        pub icon: Option<ShellIcon>,
-    }
-
-    pub fn handlers(_ext: &str) -> Vec<App> { Vec::new() }
-    pub fn ext_for_items(_items: &[PathBuf]) -> Option<String> { None }
-    pub fn invoke(_ext: &str, _name: &str, _items: &[PathBuf]) -> anyhow::Result<()> {
-        anyhow::bail!("Open With is not implemented on Linux yet")
-    }
-}
-
 pub mod remote {
     use std::path::{Path, PathBuf};
 
+    use crate::sftp;
+
+    // (a server's items, as rf-win's remote.rs: SFTP is here, FTP is not yet)
+    fn is_sftp(url: &str) -> bool { sftp::is_sftp(Path::new(url)) }
     fn unsupported() -> std::io::Error {
-        std::io::Error::new(std::io::ErrorKind::Unsupported, "remote operations are not implemented on Linux yet")
+        std::io::Error::new(std::io::ErrorKind::Unsupported, "FTP is not implemented on Linux yet")
     }
 
-    pub fn delete(_url: &str, _is_dir: bool) -> std::io::Result<()> { Err(unsupported()) }
-    pub fn rename(_url: &str, _new_name: &str) -> std::io::Result<()> { Err(unsupported()) }
-    pub fn make_dir(_dir_url: &str, _name: &str) -> std::io::Result<()> { Err(unsupported()) }
-    pub fn new_file(_dir_url: &str, _name: &str) -> std::io::Result<()> { Err(unsupported()) }
-    pub fn download(_url: &str, _dest: &Path) -> std::io::Result<()> { Err(unsupported()) }
-    pub fn download_into(_url: &str, _is_dir: bool, _dest_dir: &Path) -> std::io::Result<PathBuf> { Err(unsupported()) }
-    pub fn download_checked(_url: &str, _is_dir: bool, _dest_dir: &Path) -> std::io::Result<crate::sftp::Fetched> { Err(unsupported()) }
-    pub fn upload(_local: &Path, _dir_url: &str) -> std::io::Result<()> { Err(unsupported()) }
-    pub fn upload_tree(_local: &Path, _dir_url: &str) -> std::io::Result<()> { Err(unsupported()) }
+    pub fn delete(url: &str, is_dir: bool) -> std::io::Result<()> { if is_sftp(url) { sftp::delete(url, is_dir) } else { Err(unsupported()) } }
+    pub fn rename(url: &str, new_name: &str) -> std::io::Result<()> { if is_sftp(url) { sftp::rename(url, new_name) } else { Err(unsupported()) } }
+    pub fn make_dir(dir_url: &str, name: &str) -> std::io::Result<()> { if is_sftp(dir_url) { sftp::make_dir(dir_url, name) } else { Err(unsupported()) } }
+    pub fn new_file(dir_url: &str, name: &str) -> std::io::Result<()> { if is_sftp(dir_url) { sftp::new_file(dir_url, name) } else { Err(unsupported()) } }
+    pub fn download(url: &str, dest: &Path) -> std::io::Result<()> { if is_sftp(url) { sftp::download(url, dest) } else { Err(unsupported()) } }
+    pub fn download_into(url: &str, is_dir: bool, dest_dir: &Path) -> std::io::Result<PathBuf> {
+        if is_sftp(url) { sftp::download_into(url, is_dir, dest_dir) } else { Err(unsupported()) }
+    }
+    pub fn download_checked(url: &str, is_dir: bool, dest_dir: &Path) -> std::io::Result<sftp::Fetched> {
+        if is_sftp(url) { sftp::download_checked(url, is_dir, dest_dir) } else { Err(unsupported()) }
+    }
+    pub fn upload(local: &Path, dir_url: &str) -> std::io::Result<()> { if is_sftp(dir_url) { sftp::upload(local, dir_url) } else { Err(unsupported()) } }
+    pub fn upload_tree(local: &Path, dir_url: &str) -> std::io::Result<()> { if is_sftp(dir_url) { sftp::upload_tree(local, dir_url) } else { Err(unsupported()) } }
 }

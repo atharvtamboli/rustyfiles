@@ -386,6 +386,7 @@ pub mod installer {
     pub fn restart_to_update() {}
     pub fn restart_to_update_saving(_cx: &mut App) {}
     pub fn count_start(_cx: &mut App) {}
+    pub fn count_window_from_none(_cx: &mut App) {}
     pub fn ask_first_start(_cx: &mut App) {}
     pub fn donate_due(_s: &crate::settings::Settings) -> bool { false }
     pub fn star_due(_s: &crate::settings::Settings) -> bool { false }

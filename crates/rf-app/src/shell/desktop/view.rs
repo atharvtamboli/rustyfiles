@@ -209,6 +209,12 @@ pub struct DesktopView {
     pub(super) sel: Selection,
     pub(super) typing: super::typeahead::TypeSelect,
     pub(super) press: Option<Press>,
+    /// Explorer's slow second click: a click on the name of the item that was already the only one selected renames it, once the
+    /// double-click time passes with no second click and no drag (`arm_slow_click`). The item and the serial of that click.
+    pub(super) slow_click: Option<(ItemId, u64)>,
+    pub(super) slow_serial: u64,
+    /// The press now being handled fell on an icon's name, not on its picture (set by the name's own handler, which runs first).
+    pub(super) label_hit: bool,
     pub(super) band: Option<Band>,
     pub(super) drag: Option<Drag>,
     /// Where the dragged icon would land, as the one box that glides there (`None`: no such box now).
@@ -395,6 +401,9 @@ impl DesktopView {
             sel: Selection::default(),
             typing: TypeSelect::default(),
             press: None,
+            slow_click: None,
+            slow_serial: 0,
+            label_hit: false,
             band: None,
             drag: None,
             landing: None,
@@ -1014,7 +1023,15 @@ impl DesktopView {
                 .into_any_element(),
             (None, Some(l)) => {
                 let lh = self.map.len(tl.line_h as f32);
-                let mut col = div().absolute().left(px(self.map.len(tl.text_pad as f32))).top(px(label_top)).w(px(text_w)).flex().flex_col();
+                let mut col = div()
+                    .absolute()
+                    .left(px(self.map.len(tl.text_pad as f32)))
+                    .top(px(label_top))
+                    .w(px(text_w))
+                    .flex()
+                    .flex_col()
+                    // (a press on the name, for the slow second click that renames: the tile's own handler runs after this one)
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.label_hit = true));
                 col = col.child(Self::label_line(&l.first, text_w, lh, frame.font, frame.shadow, u));
                 if let Some(second) = &l.second {
                     col = col.child(Self::label_line(second, text_w, lh, frame.font, frame.shadow, u));

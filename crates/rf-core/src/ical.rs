@@ -179,7 +179,8 @@ impl Draft {
 
     fn apply_duration(&mut self) {
         if let (Some(When::Day(d)), Some(n)) = (self.start, self.duration_days) {
-            self.end_day = Some(d + Duration::days(n));
+            // a duration too big to name a day with is a broken feed's: the event keeps its own day
+            self.end_day = Duration::try_days(n).and_then(|n| d.checked_add_signed(n));
         }
     }
 }
@@ -236,12 +237,13 @@ fn starts(first: NaiveDate, r: &Rule, until: Option<NaiveDate>, to: NaiveDate) -
             days.sort_unstable();
             days.dedup();
             for step in 0..MAX_STEPS {
-                let week = week0 + Duration::weeks(i64::from(step) * i64::from(interval));
+                // an interval too big to count with lands past any day that can be named, so the series is over
+                let Some(week) = Duration::try_weeks(i64::from(step) * i64::from(interval)).and_then(|w| week0.checked_add_signed(w)) else { break };
                 if week > last {
                     break;
                 }
                 for &d in &days {
-                    let day = week + Duration::days(i64::from(d));
+                    let Some(day) = week.checked_add_signed(Duration::days(i64::from(d))) else { return out };
                     if day < first {
                         continue;
                     }
@@ -255,15 +257,21 @@ fn starts(first: NaiveDate, r: &Rule, until: Option<NaiveDate>, to: NaiveDate) -
         }
         _ => {
             for step in 0..MAX_STEPS {
-                let n = step * interval;
+                let n = i64::from(step) * i64::from(interval);
                 let day = match r.freq {
-                    Freq::Daily => Some(first + Duration::days(i64::from(n))),
-                    Freq::Weekly => Some(first + Duration::weeks(i64::from(n))),
+                    Freq::Daily => Duration::try_days(n).and_then(|n| first.checked_add_signed(n)),
+                    Freq::Weekly => Duration::try_weeks(n).and_then(|n| first.checked_add_signed(n)),
                     Freq::Monthly => add_months(first, n),
                     Freq::Yearly => add_months(first, n * 12),
                 };
-                // (the 31st in a month without one, the 29th of February in a year without it: that month has no occurrence)
-                let Some(day) = day else { continue };
+                // (the 31st in a month without one, the 29th of February in a year without it: that month has no occurrence;
+                // a step too big to name a day with is past the range, so a daily or weekly series is over)
+                let Some(day) = day else {
+                    if matches!(r.freq, Freq::Daily | Freq::Weekly) {
+                        break;
+                    }
+                    continue;
+                };
                 if day > last || full(made) {
                     break;
                 }
@@ -276,9 +284,9 @@ fn starts(first: NaiveDate, r: &Rule, until: Option<NaiveDate>, to: NaiveDate) -
 }
 
 /// The same day of the month `n` months later; `None` when that month has no such day.
-fn add_months(d: NaiveDate, n: u32) -> Option<NaiveDate> {
-    let total = d.year() * 12 + d.month0() as i32 + n as i32;
-    NaiveDate::from_ymd_opt(total.div_euclid(12), total.rem_euclid(12) as u32 + 1, d.day())
+fn add_months(d: NaiveDate, n: i64) -> Option<NaiveDate> {
+    let total = i64::from(d.year()) * 12 + i64::from(d.month0()) + n;
+    NaiveDate::from_ymd_opt(i32::try_from(total.div_euclid(12)).ok()?, total.rem_euclid(12) as u32 + 1, d.day())
 }
 
 /// Lines joined where the text folded them (a line that begins with a space or a tab goes on the one before).
@@ -330,7 +338,8 @@ fn when(params: &str, value: &str) -> Option<When> {
     let v = value.trim();
     let date_only = params.to_ascii_uppercase().contains("VALUE=DATE") && !params.to_ascii_uppercase().contains("VALUE=DATE-TIME");
     if date_only || v.len() == 8 {
-        return NaiveDate::parse_from_str(&v[..8.min(v.len())], "%Y%m%d").ok().map(When::Day);
+        // (the first eight bytes, when they end on a character: a broken value need not)
+        return NaiveDate::parse_from_str(v.get(..8.min(v.len()))?, "%Y%m%d").ok().map(When::Day);
     }
     let (body, utc) = match v.strip_suffix(['Z', 'z']) {
         Some(b) => (b, true),
@@ -348,7 +357,7 @@ fn whole_days(v: &str) -> Option<i64> {
         return None;
     }
     if let Some(w) = body.strip_suffix('W') {
-        return w.parse::<i64>().ok().map(|w| w * 7);
+        return w.parse::<i64>().ok().and_then(|w| w.checked_mul(7));
     }
     body.strip_suffix('D')?.parse::<i64>().ok()
 }
@@ -483,7 +492,12 @@ BEGIN:VEVENT\nUID:w\nSUMMARY:Choir (moved)\nRECURRENCE-ID:20261204T020000Z\nDTST
     #[test]
     fn broken_text_never_panics() {
         for t in ["", "BEGIN:VEVENT", "BEGIN:VEVENT\nDTSTART:garbage\nEND:VEVENT", "BEGIN:VEVENT\nDTSTART;VALUE=DATE:2026\nRRULE:FREQ=DAILY;INTERVAL=0\nEND:VEVENT",
-            "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20260101\nDTEND;VALUE=DATE:29991231\nRRULE:FREQ=WEEKLY;BYDAY=XX,2MO\nEND:VEVENT", "END:VEVENT\nSUMMARY:x"] {
+            "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20260101\nDTEND;VALUE=DATE:29991231\nRRULE:FREQ=WEEKLY;BYDAY=XX,2MO\nEND:VEVENT", "END:VEVENT\nSUMMARY:x",
+            // a date value that is not ASCII, a rule interval and a duration too big to count with
+            "BEGIN:VEVENT\nDTSTART;VALUE=DATE:€€€\nEND:VEVENT",
+            "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20260101\nRRULE:FREQ=DAILY;INTERVAL=4294967295\nEND:VEVENT",
+            "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20260101\nRRULE:FREQ=YEARLY;INTERVAL=4294967295\nEND:VEVENT",
+            "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20260101\nDURATION:P999999999999999999W\nEND:VEVENT"] {
             let e = parse(t);
             let _ = occurrences(&e, d(2026, 1, 1), d(2026, 12, 31), 0);
         }

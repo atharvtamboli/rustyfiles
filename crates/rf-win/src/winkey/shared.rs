@@ -104,6 +104,8 @@ pub struct Shared {
     /// The clipboard panel is open and its keys (arrows, Enter, Esc, Delete) are ours until this clock reading, plus one (0: closed).
     /// Written by the interface thread only: the open and every beat refresh it, so a stalled interface lets go of the keys by itself.
     clip_until: AtomicU64,
+    /// Ctrl+Shift+Esc is ours: it opens the HyperTask add-on instead of Windows' Task Manager (a setting, off unless asked for).
+    task_manager_on: AtomicBool,
     log_only: AtomicBool,
     fullscreen: AtomicBool,
     /// The clock's reading at the last heartbeat, plus one (0: never stamped).
@@ -140,6 +142,7 @@ impl Shared {
             digits_on: AtomicBool::new(false),
             search_on: AtomicBool::new(false),
             panels_on: AtomicU8::new(0),
+            task_manager_on: AtomicBool::new(false),
             clip_until: AtomicU64::new(0),
             log_only: AtomicBool::new(log_only),
             fullscreen: AtomicBool::new(false),
@@ -282,6 +285,15 @@ impl Shared {
             _ => return false,
         };
         self.panels_on.load(Ordering::Relaxed) & bit != 0
+    }
+
+    pub fn task_manager_on(&self) -> bool {
+        self.task_manager_on.load(Ordering::Relaxed)
+    }
+
+    /// Ctrl+Shift+Esc is to be taken ([`Shared::task_manager_on`]).
+    pub fn set_task_manager(&self, on: bool) {
+        self.task_manager_on.store(on, Ordering::Relaxed);
     }
 
     /// Win+A and Win+N are to be taken ([`Shared::panel_on`]).

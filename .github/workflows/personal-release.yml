@@ -78,3 +78,5 @@ jobs:
             $hash, $name = $_ -split '  ', 2
             if ((Get-FileHash "verify-download/$name" -Algorithm SHA256).Hash.ToLower() -ne $hash) { throw "Checksum mismatch for $name" }
           }
+          gh release view $tag --repo $env:GITHUB_REPOSITORY --json url,assets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

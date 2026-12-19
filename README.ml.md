@@ -53,6 +53,9 @@
   <sub>ഒരാൾ മാത്രമാണ് ഇത് വികസിപ്പിക്കുന്നത്. rustyfiles നിങ്ങളുടെ നിത്യജീവിതത്തിലെ ഫയൽ മാനേജറായി മാറുകയാണെങ്കിൽ, ഏതൊരു പിന്തുണയും സഹായകമാണ്.</sub>
 </p>
 
+> [!WARNING]
+> **Microsoft Defender-ഉം മറ്റ് ചില ആന്റിവൈറസ് പ്രോഗ്രാമുകളും ഡൗൺലോഡിനെ ട്രോജൻ എന്ന് കാണിച്ചേക്കാം. ഇത് തെറ്റായ മുന്നറിയിപ്പാണ് (false positive).** Defender അല്ലെങ്കിൽ നിങ്ങളുടെ ബ്രൗസർ ഡൗൺലോഡ് ചെയ്ത ഫയൽ നീക്കം ചെയ്താൽ [SourceForge മിറർ](https://sourceforge.net/projects/rustyfiles/) പരീക്ഷിക്കുക: അതേ റിലീസ് അവിടെ നിന്ന് മുന്നറിയിപ്പില്ലാതെ ഡൗൺലോഡ് ആകുന്നുവെന്ന് പലരും അറിയിച്ചിട്ടുണ്ട്. വിശദാംശങ്ങൾ: [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200).
+
 > [!IMPORTANT]
 > **ഈ റിപ്പോസിറ്ററിയിലെ [Releases](https://github.com/gelenmedya/rustyfiles/releases),
 > [rustyfiles.com](https://rustyfiles.com) (ഇവിടേക്ക് ലിങ്ക് ചെയ്യുന്നത്), അല്ലെങ്കിൽ ഇതിന്റെ [Scoop ബക്കറ്റ്](https://github.com/gelenmedya/scoop-rustyfiles) എന്നിവയിൽ നിന്ന് മാത്രം rustyfiles നേടുക.**
