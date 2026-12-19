@@ -833,7 +833,7 @@ mod tests {
             .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
             .build()
             .into();
-        let body = agent.get("https://api.github.com/repos/gelenmedya/rustyfiles/releases?per_page=1").call().unwrap().body_mut().read_to_string().unwrap();
+        let body = agent.get("https://api.github.com/repos/atharvtamboli/rustyfiles/releases?per_page=1").call().unwrap().body_mut().read_to_string().unwrap();
         println!("{} bytes", body.len());
         assert!(body.contains("releases.win.json"));
     }

@@ -19,6 +19,7 @@ jobs:
       RUSTYFILES_CONFIG_DIR: ${{ github.workspace }}\fixture-settings
       RUSTYFILES_MULTI_INSTANCE: '1'
       CARGO_NET_GIT_FETCH_WITH_CLI: 'false'
+      CARGO_NET_RETRY: '5'
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4

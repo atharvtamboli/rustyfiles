@@ -54,7 +54,7 @@ jobs:
           $files = @(Get-ChildItem Releases/*-Setup.exe) + @(Get-ChildItem Releases/*-Portable.zip)
           if ($files.Count -ne 2) { throw 'Missing Windows packages' }
           $files | ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() )  $($_.Name)" } |
-            Set-Content Releases/SHA256SUMS.txt -Encoding ascii
+            Set-Content SHA256SUMS.txt -Encoding ascii
       - name: Publish fork release
         run: |
           $tag = "${{ steps.version.outputs.tag }}"
@@ -69,7 +69,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           vpk upload github --repoUrl "https://github.com/$env:GITHUB_REPOSITORY" --token $env:GH_TOKEN --publish --releaseName "RustyFiles - Atharv Edition ${{ steps.version.outputs.version }}" --tag $tag
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          gh release upload $tag Releases/SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY
+          gh release upload $tag SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory verify-download | Out-Null
           gh release download $tag --repo $env:GITHUB_REPOSITORY --dir verify-download --pattern "*-Setup.exe" --pattern "*-Portable.zip" --pattern "SHA256SUMS.txt"
