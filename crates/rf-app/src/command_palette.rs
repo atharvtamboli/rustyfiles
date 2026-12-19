@@ -46,6 +46,9 @@ fn commands() -> Vec<Cmd> {
         cmd!("Sekmeyi çoğalt", "Ctrl+Shift+K", L::Copy, DuplicateTab),
         cmd!("Diğer sekmeleri kapat", "", L::X, CloseOtherTabs),
         cmd!("Tüm sekmeleri kapat", "", L::X, CloseAllTabs),
+        // (no key of their own: in the list so that Settings › Keyboard shortcuts can give them one, issue 3950)
+        cmd!("Sağdaki sekmeleri kapat", "", L::X, CloseTabsToRight),
+        cmd!("Soldaki sekmeleri kapat", "", L::X, CloseTabsToLeft),
         cmd!("Kapatılan sekmeyi yeniden aç", "Ctrl+Shift+T", L::RotateCcw, ReopenClosedTab),
         cmd!("Yeni klasör", "Ctrl+Shift+N", L::FolderPlus, NewFolder),
         cmd!("Yeni metin belgesi", "", L::FilePlus, NewTextFile),

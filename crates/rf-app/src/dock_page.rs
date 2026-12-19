@@ -980,6 +980,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             Control::Switch(|s| s.dock_volume_mixer, |s, v| s.dock_volume_mixer = v),
         ),
         e(
+            "dock-volume-right-click-menu",
+            "dock_volume_right_click_menu",
+            Right,
+            dock,
+            L::MousePointer,
+            t!("Ses simgesine sağ tık menüyü açsın"),
+            Some(t!("Dock'taki ses simgesine sağ tıklayınca ağ simgesindeki gibi bir menü açılır: ses ayarları, ses düzeyi karıştırıcısı, bu simgeyi gizle, dock ayarları. Kapalıyken sağ tık çıkış aygıtlarını hemen açar. Sol tık iki durumda da aynıdır.")),
+            Control::Switch(|s| s.dock_volume_right_click_menu, |s, v| s.dock_volume_right_click_menu = v),
+        ),
+        e(
             "dock-own-cal",
             "dock_own_calendar",
             Right,
@@ -1051,6 +1061,26 @@ pub(crate) fn entries() -> Vec<Entry> {
         ),
         e("dock-hyperfloat", "dock_hyperfloat", HyperFloat, dock, L::Maximize2,
             t!("HyperFloat'u etkinleştir"), Some(t!("Çalışan bir uygulamayı Dock menüsünden veya kısayoldan yüzen pencereye dönüştürür.")), Control::Switch(|s| s.dock_hyperfloat, |s, v| s.dock_hyperfloat = v)),
+        e("dock-hyperfloat-bar", "dock_hyperfloat_bar", HyperFloat, dock, L::Maximize2,
+            t!("Pencere denetim şeridi"), Some(t!("Kırmızı kapatır, sarı kenara çeker, yeşil eski boyuta döndürür.")), Control::Switch(|s| s.dock_hyperfloat_bar, |s, v| s.dock_hyperfloat_bar = v)),
+        e("dock-hyperfloat-pin", "dock_hyperfloat_pin", HyperFloat, dock, L::Maximize2,
+            t!("Başlangıçta sabitle"), Some(t!("Yeni pencereler otomatik olarak kenara çekilmez.")), Control::Switch(|s| s.dock_hyperfloat_pin, |s, v| s.dock_hyperfloat_pin = v)),
+        e("dock-hyperfloat-magnet", "dock_hyperfloat_magnet", HyperFloat, dock, L::Maximize2,
+            t!("Manyetik kenarlar"), Some(t!("Şeridi ekran kenarına doğru sürükleyin.")), Control::Switch(|s| s.dock_hyperfloat_magnet, |s, v| s.dock_hyperfloat_magnet = v)),
+        e("dock-hyperfloat-stack", "dock_hyperfloat_stack", HyperFloat, dock, L::Maximize2,
+            t!("Kenar simgelerini sırala"), Some(t!("Her ekranın iki kenarını ayrı ayrı düzenler.")), Control::Switch(|s| s.dock_hyperfloat_stack, |s, v| s.dock_hyperfloat_stack = v)),
+        e("dock-hyperfloat-remember", "dock_hyperfloat_remember", HyperFloat, dock, L::Maximize2,
+            t!("Oturum boyunca boyutu hatırla"), Some(t!("Elle ayarlanan boyutları uygulama başına saklar.")), Control::Switch(|s| s.dock_hyperfloat_remember, |s, v| s.dock_hyperfloat_remember = v)),
+        e("dock-hyperfloat-opacity", "dock_hyperfloat_opacity", HyperFloat, dock, L::Maximize2,
+            t!("Etkin pencere opaklığı"), Some(t!("Şerit üzerinde Ctrl ve fare tekerleği ile ayarlayın.")), Control::Pick(|s| s.dock_hyperfloat_opacity, |s, v| s.dock_hyperfloat_opacity = v, || (40..=100).step_by(5).map(|n| (n, format!("{n}%"))).collect())),
+        e("dock-hyperfloat-inactive", "dock_hyperfloat_inactive", HyperFloat, dock, L::Maximize2,
+            t!("Etkin olmayan pencere opaklığı"), Some(t!("Uygulama kendi saydamlığını yönetiyorsa değiştirilmez.")), Control::Pick(|s| s.dock_hyperfloat_inactive, |s, v| s.dock_hyperfloat_inactive = v, || (40..=100).step_by(5).map(|n| (n, format!("{n}%"))).collect())),
+        e("dock-hyperfloat-width", "dock_hyperfloat_width", HyperFloat, dock, L::Maximize2,
+            t!("Özel genişlik"), Some(t!("Ekran ölçeğine göre ayarlanır.")), Control::Pick(|s| s.dock_hyperfloat_width, |s, v| s.dock_hyperfloat_width = v, || (22..=60).step_by(1).map(|n| (n, format!("{} px", u16::from(n) * 10))).collect())),
+        e("dock-hyperfloat-height", "dock_hyperfloat_height", HyperFloat, dock, L::Maximize2,
+            t!("Özel yükseklik"), Some(t!("Kullanılabilir ekran yüksekliği ile sınırlıdır.")), Control::Pick(|s| s.dock_hyperfloat_height, |s, v| s.dock_hyperfloat_height = v, || (33..=90).step_by(1).map(|n| (n, format!("{} px", u16::from(n) * 10))).collect())),
+        e("dock-hyperfloat-exclude", "dock_hyperfloat_exclude", HyperFloat, dock, L::Maximize2,
+            t!("Yüzen mod dışında tutulan uygulamalar"), None, Control::Apps(|s| &s.dock_hyperfloat_exclude, |s, v| s.dock_hyperfloat_exclude = v)),
         e("dock-hyperfloat-hover", "dock_hyperfloat_hover", HyperFloat, dock, L::Maximize2,
             t!("Üzerine gelince aç"), Some(t!("Kenar simgesine gelince klavye odağını değiştirmeden pencereyi açar.")), Control::Switch(|s| s.dock_hyperfloat_hover, |s, v| s.dock_hyperfloat_hover = v)),
         e("dock-hyperfloat-retract", "dock_hyperfloat_retract", HyperFloat, dock, L::Maximize2,
@@ -1062,11 +1092,11 @@ pub(crate) fn entries() -> Vec<Entry> {
         e("dock-hyperfloat-retract-delay", "dock_hyperfloat_retract_delay", HyperFloat, dock, L::Maximize2,
             t!("Geri çekilme gecikmesi"), Some(t!("Pencere boştayken kenara dönmeden önce beklenen süre.")), Control::Pick(|s| s.dock_hyperfloat_retract_delay, |s, v| s.dock_hyperfloat_retract_delay = v, || [4, 8, 12, 20, 30].into_iter().map(|n| (n, format!("{} ms", u16::from(n) * 100))).collect())),
         e("dock-hyperfloat-size", "dock_hyperfloat_size", HyperFloat, dock, L::Maximize2,
-            t!("İlk pencere boyutu"), Some(t!("Ekranın kullanılabilir alanının yüzdesidir. Uygulamanın en küçük boyutu geçerlidir.")), Control::Pick(|s| s.dock_hyperfloat_size, |s, v| s.dock_hyperfloat_size = v, || [30, 40, 50, 60, 75].into_iter().map(|n| (n, format!("{}%", u16::from(n) * 1))).collect())),
+            t!("İlk pencere boyutu"), Some(t!("Uygulama daha büyük bir en küçük boyut gerektirebilir.")), Control::Pick(|s| match s.dock_hyperfloat_size { 75 => 60, n => n }, |s, v| s.dock_hyperfloat_size = v, || vec![(30, t!("Çok küçük").to_string() + " · 240 × 360"), (35, t!("Küçük boy").to_string() + " · 270 × 405"), (40, t!("Kompakt boy").to_string() + " · 300 × 450"), (50, t!("Orta boy").to_string() + " · 340 × 510"), (60, t!("Büyük boy").to_string() + " · 400 × 600"), (90, t!("Özel boy").to_string())])),
         e("dock-hyperfloat-animation", "dock_hyperfloat_animation", HyperFloat, dock, L::Maximize2,
-            t!("Kayma süresi"), Some(t!("Sıfır, kayma animasyonunu kapatır.")), Control::Pick(|s| s.dock_hyperfloat_animation, |s, v| s.dock_hyperfloat_animation = v, || [0, 12, 18, 24, 32].into_iter().map(|n| (n, format!("{} ms", u16::from(n) * 10))).collect())),
+            t!("Kayma süresi"), Some(t!("Sıfır, kayma animasyonunu kapatır.")), Control::Pick(|s| s.dock_hyperfloat_animation, |s, v| s.dock_hyperfloat_animation = v, || [0, 12, 18, 24, 26, 32].into_iter().map(|n| (n, format!("{} ms", u16::from(n) * 10))).collect())),
         e("dock-hyperfloat-bubble-size", "dock_hyperfloat_bubble_size", HyperFloat, dock, L::Maximize2,
-            t!("Kenar simgesi boyutu"), Some(t!("Kenar simgesinin kırpılmadan önceki çapı.")), Control::Pick(|s| s.dock_hyperfloat_bubble_size, |s, v| s.dock_hyperfloat_bubble_size = v, || [48, 56, 64, 72, 80].into_iter().map(|n| (n, format!("{} px", u16::from(n) * 1))).collect())),
+            t!("Kenar simgesi boyutu"), Some(t!("Kenar simgesinin kırpılmadan önceki çapı.")), Control::Pick(|s| s.dock_hyperfloat_bubble_size, |s, v| s.dock_hyperfloat_bubble_size = v, || [48, 52, 56, 64, 72, 80].into_iter().map(|n| (n, format!("{} px", u16::from(n) * 1))).collect())),
         e("dock-hyperfloat-edge", "dock_hyperfloat_edge", HyperFloat, dock, L::Maximize2,
             t!("Tercih edilen kenar"), Some(t!("Yeni pencerelerin kenar simgesi için başlangıç tarafı.")), Control::Pick(|s| s.dock_hyperfloat_edge, |s, v| s.dock_hyperfloat_edge = v, || vec![(0, t!("Sol").to_string()), (1, t!("Sağ").to_string())])),
         e("dock-hyperfloat-shortcut", "dock_hyperfloat_shortcut", HyperFloat, dock, L::Maximize2,
@@ -1101,7 +1131,47 @@ fn displayed_opacity(s: &Settings) -> u8 {
     displayed_opacity_of(s, s.dock_opacity)
 }
 
-pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+pub(crate) struct OpacitySliders {
+    dock: Option<AnyElement>,
+    active: Option<AnyElement>,
+    inactive: Option<AnyElement>,
+}
+
+fn float_slider(p: &Palette, s: &Settings, cx: &mut App, active: bool) -> AnyElement {
+    let id = if active { 20 } else { 21 };
+    let read = move |s: &Settings| {
+        let value = if active { s.dock_hyperfloat_opacity } else { s.dock_hyperfloat_inactive };
+        value.clamp(40, 100)
+    };
+    let val = read(s);
+    let spec = SliderSpec {
+        id, max: 60, big: 5,
+        get: std::rc::Rc::new(move |cx| read(cx.global::<Settings>()) - 40),
+        apply: std::rc::Rc::new(move |v, cx| {
+            let value = v.min(60) + 40;
+            if read(cx.global::<Settings>()) != value {
+                settings::update_live(cx, move |s| {
+                    if active { s.dock_hyperfloat_opacity = value; } else { s.dock_hyperfloat_inactive = value; }
+                });
+            }
+        }),
+        release: None,
+    };
+    let slider = slider_for(spec, p, val - 40, hg_focus(cx, id), slider_dragged(cx, id));
+    h_flex().gap_3().items_center().child(slider)
+        .child(div().w(px(44.)).text_right().text_sm().text_color(p.text_secondary).child(format!("{val}%")))
+        .into_any_element()
+}
+
+pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> OpacitySliders {
+    OpacitySliders {
+        dock: Some(dock_opacity_slider(p, s, cx)),
+        active: Some(float_slider(p, s, cx, true)),
+        inactive: Some(float_slider(p, s, cx, false)),
+    }
+}
+
+fn dock_opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     /// Slider ID (0..=4 are HyperGlass, 5 is `dock_size`, 6 is `dock_side_size`).
     const DOCK_OPACITY_SLIDER_ID: usize = 7;
     let val = displayed_opacity(s);
@@ -1135,7 +1205,7 @@ pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElem
 /// The page: the intro, then the sections. A control that needs the dock is drawn dimmed and inert, with a line that says why;
 /// it is never left out, so it is found by the search and the user sees where it is. `size_slider` is the size row's slider, built by
 /// the caller (it needs the app's focus handles); without one the row shows the value.
-pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<AnyElement>) -> Vec<AnyElement> {
+pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<OpacitySliders>) -> Vec<AnyElement> {
     let shell_holds_dock = shell_holds_dock_on();
     let effective;
     let s = if shell_holds_dock && !s.dock_enabled {
@@ -1153,13 +1223,23 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
         out.push(section(p, sec.title_at(s.dock_position)));
         let mut rows = rows.into_iter().peekable();
         while let Some(e) = rows.next() {
+            // Search indexes the complete page without live slider widgets.
+            if opacity_slider.is_some() && e.field.starts_with("dock_hyperfloat_") && (!s.dock_hyperfloat
+                || (matches!(e.field, "dock_hyperfloat_width" | "dock_hyperfloat_height") && s.dock_hyperfloat_size != 90))
+            {
+                continue;
+            }
             if e.field == "dock_keep_thin_on_hover" && !s.dock_thin_when_maximized {
                 continue;
             }
             let slider = if matches!(e.control, Control::Size(..)) {
                 size_slider.take()
             } else if matches!(e.control, Control::Opacity(..)) {
-                opacity_slider.take()
+                opacity_slider.as_mut().and_then(|controls| controls.dock.take())
+            } else if e.field == "dock_hyperfloat_opacity" {
+                opacity_slider.as_mut().and_then(|controls| controls.active.take())
+            } else if e.field == "dock_hyperfloat_inactive" {
+                opacity_slider.as_mut().and_then(|controls| controls.inactive.take())
             } else {
                 None
             };
@@ -1232,7 +1312,7 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
         }
         _ => e.desc.map(str::to_string),
     };
-    let is_slider = matches!(e.control, Control::Size(..) | Control::Opacity(..));
+    let is_slider = slider.is_some() || matches!(e.control, Control::Size(..) | Control::Opacity(..));
     let control = match slider {
         Some(slider) if is_slider && state != RowState::Inert => slider,
         // (the slider without its widget, as in a test, shows the value)
@@ -1453,7 +1533,7 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         // (the window is titled with the row's own title, which holds the example: the list needs no text of its own)
         Control::Apps(get, set) => {
             // (two rows use this control: each has a clear button and an example of its own)
-            let (clear_id, example) = if e.id == "dock-fullscreen-ignored-apps" { ("dock-fullscreen-ignored-apps-clear", "FL64.exe, Lightshot.exe") } else { ("dock-ignored-apps-clear", "chrome.exe, Spotify") };
+            let (clear_id, example) = if e.id == "dock-hyperfloat-exclude" { ("dock-hyperfloat-exclude-clear", "game.exe, editor.exe") } else if e.id == "dock-fullscreen-ignored-apps" { ("dock-fullscreen-ignored-apps-clear", "FL64.exe, Lightshot.exe") } else { ("dock-ignored-apps-clear", "chrome.exe, Spotify") };
             text_editor(e.id, p, get(s), set, clear_id, e.title, None, example.to_string(), false)
         }
         Control::Calendar(get, set) => text_editor(
@@ -1477,14 +1557,14 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         }
         Control::Hotkey(get, set) => {
             let current = get(s).to_string();
-            let shown = if current.is_empty() { t!("Ayarla").to_string() } else { current.clone() };
+            let shown = if rf_win::dock::hyperfloat::shortcut_failed() && !current.is_empty() { format!("{} · {}", current, t!("Kısayol kullanılamıyor")) } else if current.is_empty() { t!("Ayarla").to_string() } else { current.clone() };
             button(e.id, p, shown, move |window, cx| {
                 crate::prompt::show(
                     t!("HyperFloat kısayolu"), None, Some((current.clone(), "Ctrl+Alt+F".into())),
                     vec![
                         crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, move |answer, _, cx| {
                             let value = answer.unwrap_or_default().trim().to_string();
-                            if !value.is_empty() && rf_win::hotkey::parse(&value).is_none() {
+                            if !value.is_empty() && rf_win::dock::hyperfloat::parse_shortcut(&value).is_none() {
                                 return Err(t!("Ctrl+Alt+F gibi bir kısayol girin.").to_string());
                             }
                             settings::update(cx, move |s| set(s, value));
@@ -1772,8 +1852,8 @@ mod tests {
         assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_text_color", "dock_tray_two_rows", "dock_tray_all_icons", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_scroll_volume_overall", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_start_grow"]);
         assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_icon", "dock_start_main_only", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_win_search", "shell_clip_panel", "dock_weather_city"]);
         assert_eq!(ids(Section::Middle), ["dock_hyperisland", "dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_compact_when_thin", "dock_window_titles", "dock_window_title_size", "dock_apps_where", "dock_pins_main_only", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_running_divider", "dock_recent_apps", "dock_app_badges", "dock_ignored_apps"]);
-        assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_volume_mixer", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds", "dock_clock_hide_date", "dock_language_hint"]);
-        assert_eq!(ids(Section::HyperFloat), ["dock_hyperfloat", "dock_hyperfloat_hover", "dock_hyperfloat_retract", "dock_hyperfloat_fullscreen", "dock_hyperfloat_hover_delay", "dock_hyperfloat_retract_delay", "dock_hyperfloat_size", "dock_hyperfloat_animation", "dock_hyperfloat_bubble_size", "dock_hyperfloat_edge", "dock_hyperfloat_shortcut"]);
+        assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds", "dock_clock_hide_date", "dock_language_hint"]);
+        assert_eq!(ids(Section::HyperFloat), ["dock_hyperfloat", "dock_hyperfloat_bar", "dock_hyperfloat_pin", "dock_hyperfloat_magnet", "dock_hyperfloat_stack", "dock_hyperfloat_remember", "dock_hyperfloat_opacity", "dock_hyperfloat_inactive", "dock_hyperfloat_width", "dock_hyperfloat_height", "dock_hyperfloat_exclude", "dock_hyperfloat_hover", "dock_hyperfloat_retract", "dock_hyperfloat_fullscreen", "dock_hyperfloat_hover_delay", "dock_hyperfloat_retract_delay", "dock_hyperfloat_size", "dock_hyperfloat_animation", "dock_hyperfloat_bubble_size", "dock_hyperfloat_edge", "dock_hyperfloat_shortcut"]);
     }
 
     #[test]

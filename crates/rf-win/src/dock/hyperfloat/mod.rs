@@ -4,6 +4,7 @@
 
 mod bubble;
 mod placement;
+mod strip;
 
 use std::sync::{Arc, atomic::{AtomicIsize, Ordering}, mpsc};
 use std::time::{Duration, Instant};
@@ -14,7 +15,7 @@ use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_LBUTTON, VK_RBUTTON,
+    GetAsyncKeyState, GetLastInputInfo, IsWindowEnabled, LASTINPUTINFO, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
@@ -32,6 +33,15 @@ const MOVED: u32 = WM_APP + 2;
 const TICK: usize = 1;
 const FRAME: usize = 2;
 const HOTKEY: i32 = 1;
+static KEY_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn shortcut_failed() -> bool { KEY_FAILED.load(Ordering::Relaxed) }
+
+pub fn parse_shortcut(keys: &str) -> Option<(windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS, u32)> {
+    // The shared parser uses hyphens, while HyperFloat displays Ctrl+Alt+F.
+    crate::hotkey::parse(&keys.split('+').map(str::trim).collect::<Vec<_>>().join("-"))
+}
+
 const MARK: windows::core::PCWSTR = w!("rustyfiles.HyperFloat.Owner");
 const HOST: windows::core::PCWSTR = w!("rustyfiles.HyperFloat.Host");
 
@@ -45,12 +55,23 @@ pub struct Options {
     pub size: u8,
     pub bubble_size: i32,
     pub edge: Edge,
+    pub bar: bool,
+    pub pin: bool,
+    pub magnet: bool,
+    pub stack: bool,
+    pub remember: bool,
+    pub opacity: u8,
+    pub inactive: u8,
+    pub width: u8,
+    pub height: u8,
+    pub exclude: String,
     pub shortcut: String,
     pub yield_fullscreen: bool,
 }
 
 #[derive(Clone)]
 pub struct Labels {
+    pub controls: [&'static str; 3],
     pub title: &'static str,
     pub expand: &'static str,
     pub tuck: &'static str,
@@ -137,6 +158,35 @@ fn read_rect(hwnd: HWND) -> Option<Rect> {
     Some(screen_rect(rect))
 }
 
+// Moving an already-sized window must not resend its size on every animation frame.
+fn move_only(hwnd: HWND, r: Rect) {
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, r.left, r.top, 0, 0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+}
+
+fn application_style(ex_style: u32) -> bool {
+    ex_style & WS_EX_TOOLWINDOW.0 == 0 || ex_style & WS_EX_APPWINDOW.0 != 0
+}
+
+// WM_NULL checks the window's message queue without sending input or changing focus.
+// This runs on the worker, with a bounded timeout for unresponsive applications.
+fn responsive(hwnd: HWND) -> bool {
+    unsafe {
+        SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK, 150, None).0 != 0
+    }
+}
+
+fn explain_failure(message: &'static str) {
+    // A dialog on its own thread keeps the Dock and the HyperFloat worker responsive.
+    let _ = std::thread::Builder::new().name("hyperfloat-notice".into()).spawn(move || unsafe {
+        let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
+        let _ = MessageBoxW(None, windows::core::PCWSTR(text.as_ptr()), w!("HyperFloat"), MB_OK | MB_ICONINFORMATION);
+    });
+}
+
 fn place(hwnd: HWND, r: Rect, z: Option<HWND>) -> bool {
     let flags = if z.is_none() { SWP_NOZORDER } else { SET_WINDOW_POS_FLAGS(0) };
     unsafe { SetWindowPos(hwnd, z, r.left, r.top, r.width(), r.height(), flags | SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOOWNERZORDER).is_ok() }
@@ -185,8 +235,21 @@ impl Original {
     fn restore(&self, hwnd: HWND, displays: &[MonitorInfo]) {
         let mut saved = self.placement_on(displays);
         saved.flags |= WPF_ASYNCWINDOWPLACEMENT;
+        let normal = saved.showCmd == SW_SHOWNORMAL.0 as u32;
+        let tucked = unsafe { IsIconic(hwnd).as_bool() };
         unsafe {
+            // Restore a minimized external window on its own queue before applying
+            // its desktop bounds. Leave originally minimized/maximized states alone.
+            if tucked && normal { let _ = ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE); }
             let _ = SetWindowPlacement(hwnd, &saved);
+        }
+        if tucked && normal {
+            let monitor = displays.iter().find(|m| m.handle == self.monitor.handle).or_else(|| displays.first());
+            let mut r = screen_rect(saved.rcNormalPosition);
+            if self.workspace && let Some(d) = monitor {
+                r = workspace_to_screen(r, d.rect, d.work);
+            }
+            let _ = place(hwnd, r, None);
         }
         set_topmost(hwnd, self.topmost);
     }
@@ -204,7 +267,61 @@ impl Original {
     }
 }
 
+fn executable(pid: u32) -> Option<String> {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT};
+    let mut buf = [0u16; 4096];
+    let mut len = buf.len() as u32;
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let result = QueryFullProcessImageNameW(process, PROCESS_NAME_FORMAT(0), windows::core::PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = windows::Win32::Foundation::CloseHandle(process);
+        result.ok()?;
+    }
+    Some(String::from_utf16_lossy(&buf[..len as usize]).to_lowercase())
+}
+
+// Never replace a layered application's own alpha, color key or per-pixel composition.
+#[derive(Default)]
+struct Tint {
+    alpha: Option<u8>,
+    unsupported: bool,
+}
+
+impl Tint {
+    fn apply(&mut self, hwnd: HWND, percent: u8) {
+        let alpha = (u16::from(percent.clamp(40, 100)) * 255 / 100) as u8;
+        if self.unsupported || self.alpha.unwrap_or(255) == alpha { return; }
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let layer = WS_EX_LAYERED.0 as isize;
+            if self.alpha.is_none() {
+                if style & layer != 0 || style & WS_EX_NOREDIRECTIONBITMAP.0 as isize != 0 {
+                    self.unsupported = true;
+                    return;
+                }
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | layer);
+                if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & layer == 0 {
+                    self.unsupported = true;
+                    return;
+                }
+            }
+            if alpha == 255 || SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), alpha, LWA_ALPHA).is_err() {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & !layer);
+                self.alpha = None;
+                self.unsupported = alpha != 255;
+            } else {
+                self.alpha = Some(alpha);
+            }
+        }
+    }
+}
+
 struct Float {
+    app: Option<String>,
+    tint: Tint,
+    opacity: Option<u8>,
+    strip: Option<strip::Strip>,
+    moving: Option<(POINT, Rect, Option<Edge>)>,
     window: WinRef,
     owner: HWND,
     original: Original,
@@ -220,6 +337,7 @@ struct Float {
     must_leave: bool,
     dwell: Dwell,
     ignore_visibility_until: Instant,
+    placement_check: Option<Instant>,
 }
 
 impl Float {
@@ -229,9 +347,11 @@ impl Float {
         Win32.owner(self.window.hwnd) == Some(self.window.pid) && unsafe { GetPropW(self.hwnd(), MARK) }.0 == self.owner.0
     }
 
-    fn restore(&self, displays: &[MonitorInfo]) {
+    fn restore(&mut self, displays: &[MonitorInfo]) {
         if self.owned() {
-            self.original.restore(self.hwnd(), displays);
+            let hwnd = self.hwnd();
+            self.tint.apply(hwnd, 100);
+            self.original.restore(hwnd, displays);
             unsafe { let _ = RemovePropW(self.hwnd(), MARK); }
         }
     }
@@ -248,6 +368,7 @@ impl Float {
         unsafe { let _ = ShowWindowAsync(hwnd, if activate { SW_RESTORE } else { SW_SHOWNOACTIVATE }); }
         let _ = place(hwnd, if options.animation.is_zero() { to } else { from }, Some(HWND_TOPMOST));
         self.floating = to;
+        if activate { unsafe { let _ = SetForegroundWindow(hwnd); } }
         self.visited = true;
         self.motion = if options.animation.is_zero() { Motion::Expanded } else {
             Motion::Sliding { from, to, start: now, retract: false, interruptible: false }
@@ -288,11 +409,11 @@ impl Float {
     fn animate(&mut self, options: &Options, now: Instant) {
         let Motion::Sliding { from, to, start, retract, .. } = self.motion else { return };
         if let Some(frame) = slide(from, to, start, now, options.animation) {
-            let _ = place(self.hwnd(), frame, None);
+            move_only(self.hwnd(), frame);
         } else if retract {
             self.minimize(now);
         } else {
-            let _ = place(self.hwnd(), to, None);
+            move_only(self.hwnd(), to);
             self.motion = Motion::Expanded;
         }
     }
@@ -316,6 +437,7 @@ struct Worker {
     options: Option<Options>,
     labels: Labels,
     floats: Vec<Float>,
+    sizes: std::collections::HashMap<String, (i32, i32)>,
     displays: Vec<MonitorInfo>,
     refreshed: Instant,
     drag: Option<(HWND, i32, i32, bool)>,
@@ -325,23 +447,26 @@ struct Worker {
 
 impl Worker {
     fn configure(&mut self, options: Option<Options>) {
-        if options == self.options {
+        if options == self.options && !shortcut_failed() {
             return;
         }
         let shortcut = |o: &Option<Options>| o.as_ref().map(|p| p.shortcut.clone());
-        if shortcut(&options) != shortcut(&self.options) {
+        if shortcut(&options) != shortcut(&self.options) || shortcut_failed() {
+            KEY_FAILED.store(false, Ordering::Relaxed);
             unsafe { let _ = UnregisterHotKey(Some(self.host), HOTKEY); }
             if let Some(keys) = shortcut(&options).filter(|s| !s.trim().is_empty()) {
-                match crate::hotkey::parse(&keys) {
+                match parse_shortcut(&keys) {
                     Some((mods, key)) => {
                         if let Err(err) = unsafe { RegisterHotKey(Some(self.host), HOTKEY, mods | MOD_NOREPEAT, key) } {
+                            KEY_FAILED.store(true, Ordering::Relaxed);
                             log::warn!("HyperFloat: cannot register {keys}: {err}");
                         }
                     }
-                    None => log::warn!("HyperFloat: invalid keyboard shortcut {keys}"),
+                    None => KEY_FAILED.store(true, Ordering::Relaxed),
                 }
             }
         }
+        if !options.as_ref().is_some_and(|o| o.remember) { self.sizes.clear(); }
         self.options = options;
         if self.options.is_none() {
             self.restore_all();
@@ -351,6 +476,7 @@ impl Worker {
     }
 
     fn refresh(&mut self) {
+        let Some(options) = self.options.clone() else { return };
         let screens = super::monitors::displays().into_iter().map(|d| d.info).collect::<Vec<_>>();
         if screens.is_empty() {
             return;
@@ -364,13 +490,14 @@ impl Worker {
             let display = self.display(i);
             let f = &mut self.floats[i];
             if let Some(d) = display {
-                let moved = d.handle != f.display;
+                let moved = d.handle != f.display || f.bubble.as_ref().is_some_and(|b| b.rect.top < d.work.top || b.rect.bottom > d.work.bottom
+                    || b.rect.left + b.rect.width() / 2 != if f.edge == Edge::Left { d.work.left } else { d.work.right });
                 f.display = d.handle;
                 if moved && f.motion == Motion::Expanded {
                     f.floating = fitted_rect(f.floating, d.work);
                     let _ = place(f.hwnd(), f.floating, None);
                 }
-                if f.bubble.is_some() {
+                if f.bubble.is_some() && (moved || !options.stack || f.bubble.as_ref().is_some_and(|b| b.rect.width() != device_px(options.bubble_size, d.dpi))) {
                     let (edge, center) = (f.edge, f.center);
                     if !self.put_bubble(i, edge, center) {
                         // If the work area no longer has room, give the original window back.
@@ -388,7 +515,7 @@ impl Worker {
 
     fn restore_all(&mut self) {
         self.drag = None;
-        for f in self.floats.drain(..) {
+        for mut f in self.floats.drain(..) {
             f.restore(&self.displays);
         }
     }
@@ -410,8 +537,14 @@ impl Worker {
                 return false;
             }
         }
-        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
-        if style & WS_SYSMENU.0 == 0 || style & WS_MINIMIZEBOX.0 == 0 {
+        // Chromium, Electron and other custom-frame apps may omit the standard
+        // caption buttons. They can still be ordinary top-level application windows.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        if !application_style(style) {
+            return false;
+        }
+        if !responsive(hwnd) {
+            explain_failure("This application is not responding. HyperFloat left its window unchanged. Wait for it to respond and try again.");
             return false;
         }
         let Some(d) = display_for(window.hwnd, &self.displays) else { return false };
@@ -420,31 +553,51 @@ impl Worker {
         {
             return false;
         }
+        let app = executable(window.pid);
+        if app.as_ref().is_some_and(|path| options.exclude.split(',').any(|name| {
+            let name = name.trim().to_lowercase();
+            let file = path.rsplit('\\').next().unwrap_or(path);
+            !name.is_empty() && (name == file || Some(name.as_str()) == file.strip_suffix(".exe"))
+        })) { return false; }
         let Some(original) = Original::read(hwnd, d) else { return false };
         // UIPI also rejects the property on elevated windows. Keeping the cookie on the HWND lets us
         // distinguish a recycled handle even when the replacement was created by the same process.
         if unsafe { SetPropW(hwnd, MARK, Some(HANDLE(self.host.0))) }.is_err() {
             return false;
         }
-        let source = if unsafe { IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() } {
-            original.normal_rect()
-        } else {
-            read_rect(hwnd).unwrap_or_else(|| original.normal_rect())
-        };
-        let pos = initial_rect(d.work, source, options.size, d.dpi);
+        let size = app.as_ref().and_then(|key| self.sizes.get(key)).copied()
+            .unwrap_or_else(|| placement::preset(options.size, options.width, options.height));
+        let occupied: Vec<_> = self.floats.iter().filter(|f| f.display == d.handle && f.motion != Motion::Collapsed)
+            // SetWindowPos is asynchronous. Reserve the destination before the target
+            // processes its first frame, otherwise simultaneous opens can reuse a slot.
+            .map(|f| {
+                if matches!(f.motion, Motion::Sliding { .. }) || Instant::now() < f.ignore_visibility_until {
+                    f.floating
+                } else {
+                    read_rect(f.hwnd()).unwrap_or(f.floating)
+                }
+            }).collect();
+        let pos = initial_rect(d.work, size, d.dpi, &occupied);
         if unsafe { IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() } {
             // SW_SHOWNORMAL also leaves a maximize-to-restore placement in its normal state.
             unsafe { let _ = ShowWindowAsync(hwnd, SW_SHOWNORMAL); }
         }
-        if !place(hwnd, pos, Some(HWND_TOPMOST)) {
+        let from = fitted_rect(Rect::from_xywh(pos.left, pos.top + device_px(18, d.dpi), pos.width(), pos.height()), d.work);
+        let motion = if options.animation.is_zero() { Motion::Expanded } else {
+            Motion::Sliding { from, to: pos, start: Instant::now(), retract: false, interruptible: false }
+        };
+        if !place(hwnd, if options.animation.is_zero() { pos } else { from }, Some(HWND_TOPMOST)) {
             original.restore(hwnd, &self.displays);
             unsafe { let _ = RemovePropW(hwnd, MARK); }
             return false;
         }
         let f = Float {
+            app, tint: Tint::default(), opacity: None, strip: None, moving: None,
             window, owner: self.host, original, floating: pos, display: d.handle, edge: options.edge,
-            center: pos.top + pos.height() / 2, bubble: None, motion: Motion::Expanded, pinned: false,
-            yielded: false, visited: false, must_leave: false, dwell: Dwell::default(), ignore_visibility_until: Instant::now() + Duration::from_millis(400),
+            center: pos.top + pos.height() / 2, bubble: None, motion, pinned: options.pin,
+            yielded: false, visited: false, must_leave: false, dwell: Dwell::default(),
+            ignore_visibility_until: Instant::now() + Duration::from_millis(400),
+            placement_check: Some(Instant::now() + options.animation + Duration::from_millis(900)),
         };
         self.floats.push(f);
         let i = self.floats.len() - 1;
@@ -479,6 +632,7 @@ impl Worker {
         let diameter = device_px(opts.bubble_size, d.dpi);
         let other = |side| self.floats.iter().enumerate().filter_map(|(j, f)| {
             let b = f.bubble.as_ref()?;
+            if opts.stack && opts.bar && f.motion != Motion::Collapsed { return None; }
             (i != j && f.display == d.handle && b.edge == side).then_some(b.rect)
         }).collect::<Vec<_>>();
         let find = |side| bubble_rect(d.work, side, center, diameter, &other(side));
@@ -506,16 +660,89 @@ impl Worker {
         let Some(d) = display_for(window, &self.displays) else { return };
         let Some(r) = read_rect(h(window)) else { return };
         let f = &mut self.floats[i];
+        if self.options.as_ref().is_some_and(|o| o.remember) && let Some(key) = &f.app
+            && (r.width(), r.height()) != (f.floating.width(), f.floating.height())
+        {
+            let scale = d.dpi.max(96) as i32;
+            self.sizes.insert(key.clone(), ((r.width() * 96 / scale).max(220), (r.height() * 96 / scale).max(330)));
+        }
         f.floating = r;
         let new_display = f.display != d.handle;
         f.display = d.handle;
-        let edge = snap_edge(r, d.work, d.dpi).filter(|_| !f.pinned);
+        let edge = snap_edge(r, d.work, d.dpi).filter(|_| !f.pinned && self.options.as_ref().is_some_and(|o| o.magnet));
         if (edge.is_some() || new_display) && !self.put_bubble(i, edge.unwrap_or(self.floats[i].edge), r.top + r.height() / 2) {
             self.floats.remove(i).restore(&self.displays);
             return;
         }
         if edge.is_some() && let Some(options) = &self.options {
             self.floats[i].tuck(options, d, Instant::now(), false);
+        }
+    }
+
+    fn strip_input(&mut self, handle: HWND, code: isize) {
+        let Some(i) = self.floats.iter().position(|f| f.owned() && f.strip.as_ref().is_some_and(|s| s.hwnd == handle)) else { return };
+        let Some(options) = &self.options else { return };
+        let Some(d) = self.display(i) else { return };
+        let f = &mut self.floats[i];
+        let hwnd = f.hwnd();
+        match code {
+            strip::MENU => {
+                if let Some(b) = &f.bubble {
+                    let handle = b.hwnd;
+                    self.button(handle, bubble::MENU);
+                }
+            }
+            strip::CLOSE => {
+                // Give confirmation dialogs a normal desktop owner, even if the close is cancelled.
+                let mut old = self.floats.remove(i);
+                old.restore(&self.displays);
+                if old.window.is_still() {
+                    // A posted WM_CLOSE lets the application's window procedure cancel or prompt.
+                    unsafe { let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+                }
+            }
+            strip::TUCK => f.tuck(options, d, Instant::now(), false),
+            strip::RESTORE => self.floats.remove(i).restore(&self.displays),
+            strip::LIGHTER | strip::DARKER => {
+                let alpha = f.opacity.unwrap_or(options.opacity).clamp(40, 100);
+                f.opacity = Some(if code == strip::LIGHTER { (alpha + 5).min(100) } else { (alpha - 5).max(40) });
+            }
+            strip::START => {
+                f.moving = Some((cursor(), read_rect(hwnd).unwrap_or(f.floating), None));
+                f.motion = Motion::Expanded;
+            }
+            strip::CANCEL => f.moving = None,
+            strip::MOVE | strip::END => {
+                let Some((start, base, held)) = f.moving else { return };
+                let p = cursor();
+                let dest = self.displays.iter().find(|m| m.rect.contains(p.x, p.y)).copied().unwrap_or(d);
+                let raw = Rect::from_xywh(base.left + p.x - start.x, base.top + p.y - start.y, base.width(), base.height());
+                let (mut pos, side) = if options.magnet { placement::attract(raw, dest.work, dest.dpi, held) } else { (raw, None) };
+                let end = code == strip::END;
+                let collapse = !f.pinned && side.is_some() && (raw.left < dest.work.left || raw.right > dest.work.right);
+                if end && side.is_some() && snap_edge(raw, dest.work, dest.dpi).is_some() {
+                    let pad = device_px(12, dest.dpi);
+                    let x = if side == Some(Edge::Left) { dest.work.left + pad } else { dest.work.right - pad - pos.width() };
+                    pos = Rect::from_xywh(x, pos.top, pos.width(), pos.height());
+                }
+                let mut bounds = dest.work;
+                bounds.top += device_px(26, dest.dpi);
+                pos = fitted_rect(pos, bounds);
+                f.moving = (!end).then_some((start, base, side));
+                if !place(hwnd, pos, None) { return; }
+                f.floating = pos;
+                f.display = dest.handle;
+                if let Some(bar) = &mut f.strip { bar.sync(Some(pos), dest.work, dest.dpi); }
+                if end {
+                    let edge = side.unwrap_or(f.edge);
+                    if self.put_bubble(i, edge, pos.top + pos.height() / 2) && collapse
+                        && let Some(options) = &self.options
+                    {
+                        self.floats[i].tuck(options, dest, Instant::now(), false);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -539,7 +766,7 @@ impl Worker {
         let Some(d) = self.display(i) else { return };
         if msg == bubble::PRESS {
             let p = cursor();
-            self.drag = Some((hwnd, p.y, self.floats[i].center, false));
+            self.drag = Some((hwnd, p.y, p.y, false));
             return;
         }
         if msg == bubble::RELEASE {
@@ -549,8 +776,8 @@ impl Worker {
             }
             let dy = cursor().y - start;
             if moved || dy.abs() >= 4 {
-                let edge = self.floats[i].edge;
-                let _ = self.put_bubble(i, edge, center + dy);
+                let edge = if cursor().x < d.work.left + d.work.width() / 2 { Edge::Left } else { Edge::Right };
+                let _ = self.put_bubble(i, edge, (center + dy).clamp(d.work.top, d.work.bottom));
                 return;
             }
         }
@@ -558,7 +785,8 @@ impl Worker {
         let f = &mut self.floats[i];
         let collapsed = f.motion == Motion::Collapsed;
         let action = if msg == bubble::MENU {
-            f.bubble.as_ref().unwrap().menu(&self.labels, collapsed, f.pinned)
+            let anchor = f.strip.as_ref().filter(|s| s.visible()).map(|s| s.hwnd);
+            f.bubble.as_ref().unwrap().menu(&self.labels, collapsed, f.pinned, anchor)
         } else { 1 };
         let now = Instant::now();
         match action {
@@ -580,6 +808,32 @@ impl Worker {
         }
     }
 
+    fn stack_icons(&mut self) {
+        let Some(options) = self.options.as_ref().filter(|o| o.stack) else { return };
+        if self.drag.is_some() { return; }
+        for d in &self.displays {
+            let diameter = device_px(options.bubble_size, d.dpi);
+            let stride = diameter + (diameter / 8).max(1);
+            for side in [Edge::Left, Edge::Right] {
+                let mut group: Vec<_> = self.floats.iter_mut().filter(|f| f.display == d.handle && f.edge == side && f.bubble.is_some() && !f.strip.as_ref().is_some_and(|s| s.visible())).collect();
+                group.sort_by_key(|f| f.center);
+                let height = group.len() as i32 * stride;
+                if height > d.work.height() || group.is_empty() { continue; }
+                let midpoint = group[group.len() / 2].center;
+                let y = (midpoint - height / 2 + (stride - diameter) / 2).clamp(d.work.top, d.work.bottom - height);
+                for (index, f) in group.into_iter().enumerate() {
+                    let b = f.bubble.as_mut().unwrap();
+                    let pos = Rect::from_xywh(b.rect.left, y + index as i32 * stride, diameter, diameter);
+                    if b.rect != pos {
+                        b.reorder(pos, options.animation.is_zero());
+                        f.must_leave = true;
+                        f.dwell = Dwell::default();
+                    }
+                }
+            }
+        }
+    }
+
     fn tick(&mut self) {
         let now = Instant::now();
         if now.duration_since(self.refreshed) >= Duration::from_secs(1) {
@@ -594,6 +848,7 @@ impl Worker {
             let _ = self.put_bubble(i, edge, center + point.y - start);
             self.drag = Some((h, start, center, true));
         }
+        self.stack_icons();
         let Some(options) = &self.options else { return };
         let front = unsafe { GetForegroundWindow() };
         let fullscreen = options.yield_fullscreen.then(super::fullscreen::foreground).flatten();
@@ -609,10 +864,33 @@ impl Worker {
                 continue;
             }
             let hwnd = f.hwnd();
+            if f.placement_check.is_some_and(|at| now >= at) && f.motion == Motion::Expanded {
+                f.placement_check = None;
+                if !responsive(hwnd) {
+                    let mut failed = self.floats.remove(i);
+                    failed.restore(&self.displays);
+                    explain_failure("This application stopped responding during floating. HyperFloat requested its original window placement.");
+                    continue;
+                }
+                if let Some(actual) = read_rect(hwnd) {
+                    // The application can enforce its own minimum dimensions. Track
+                    // the accepted size so dragging, stacking and restoration agree.
+                    if actual.width() > f.floating.width() + device_px(4, d.dpi)
+                        || actual.height() > f.floating.height() + device_px(4, d.dpi)
+                    {
+                        let accepted = fitted_rect(actual, d.work);
+                        move_only(hwnd, accepted);
+                        f.floating = accepted;
+                        f.center = accepted.top + accepted.height() / 2;
+                        log::info!("HyperFloat: application accepted a larger native window");
+                    }
+                }
+            }
             let iconic = unsafe { IsIconic(hwnd).as_bool() };
             if now >= f.ignore_visibility_until {
                 // The taskbar and the application's own caption buttons still work while it floats.
                 if unsafe { IsZoomed(hwnd).as_bool() } {
+                    f.tint.apply(hwnd, 100);
                     set_topmost(hwnd, f.original.topmost);
                     unsafe { let _ = RemovePropW(hwnd, MARK); }
                     self.floats.remove(i);
@@ -632,24 +910,36 @@ impl Worker {
                 set_z(hwnd, if yielded { HWND_BOTTOM } else { HWND_TOPMOST });
                 f.yielded = yielded;
             }
+            let active = belongs(front, hwnd);
+            let alpha = f.opacity.unwrap_or(options.opacity);
+            f.tint.apply(hwnd, if yielded || iconic { 100 } else if active { alpha } else { alpha.min(options.inactive) });
+            if options.bar && f.strip.is_none() { f.strip = strip::Strip::open(self.host, self.labels.controls); }
+            if !options.bar { f.strip = None; f.moving = None; }
+            let mut over_strip = false;
+            if let Some(bar) = &mut f.strip {
+                let visible = !yielded && !iconic && f.motion == Motion::Expanded && unsafe { IsWindowVisible(hwnd).as_bool() };
+                bar.sync(if visible { read_rect(hwnd) } else { None }, d.work, d.dpi);
+                over_strip = hit == bar.hwnd || f.moving.is_some();
+            }
             let mut over_bubble = false;
             if let Some(b) = &mut f.bubble {
-                b.show(!yielded);
+                b.show(!yielded && !f.strip.as_ref().is_some_and(|s| s.visible()));
                 over_bubble = !yielded && hit == b.hwnd;
+                b.reveal(over_bubble, options.animation.is_zero(), now);
             }
-            if !over_bubble {
+            if !over_bubble && !f.bubble.as_ref().is_some_and(|b| b.animating()) {
                 f.must_leave = false;
             }
             match f.motion {
                 Motion::Collapsed => {
-                    if f.dwell.elapsed(options.hover && over_bubble && !f.must_leave && !down, options.hover_delay, now) {
+                    if f.dwell.elapsed(options.hover && over_bubble && !f.must_leave && !down && self.drag.is_none(), options.hover_delay.max(if options.animation.is_zero() { Duration::ZERO } else { Duration::from_millis(150) }), now) {
                         f.expand(options, d, now, false);
                     }
                 }
                 Motion::Expanded => {
                     let over_window = belongs(hit, hwnd) || read_rect(hwnd).is_some_and(|r| r.contains(point.x, point.y));
                     f.visited |= over_window || over_bubble;
-                    let idle = !down && self.drag.is_none() && !over_bubble && !over_window && !guarded(hwnd, front);
+                    let idle = unsafe { IsWindowEnabled(hwnd).as_bool() } && !over_strip && !active && !down && self.drag.is_none() && !over_bubble && !over_window && !guarded(hwnd, front);
                     if f.dwell.elapsed(options.retract && f.visited && !f.pinned && !yielded && idle, options.retract_delay, now) {
                         f.tuck(options, d, now, true);
                     }
@@ -666,20 +956,21 @@ impl Worker {
         let foreground = unsafe { GetForegroundWindow() };
         for f in self.floats.iter_mut().filter(|f| f.owned()) {
             if let Motion::Sliding { from, retract: true, interruptible: true, .. } = f.motion
-                && (belongs(hit, f.hwnd()) || guarded(f.hwnd(), foreground))
+                && (belongs(foreground, f.hwnd()) || belongs(hit, f.hwnd()) || guarded(f.hwnd(), foreground))
             {
                 // A click, a drag, or a keyboard/menu interaction during the slide takes precedence.
-                let _ = place(f.hwnd(), from, None);
-                f.motion = Motion::Expanded;
+                let current = read_rect(f.hwnd()).unwrap_or(from);
+                f.motion = Motion::Sliding { from: current, to: from, start: now, retract: false, interruptible: false };
                 continue;
             }
+            if let Some(b) = &mut f.bubble { b.frame(now); }
             f.animate(options, now);
         }
     }
 
     fn timers(&mut self) {
         let tick = !self.floats.is_empty();
-        let frame = self.floats.iter().any(|f| matches!(f.motion, Motion::Sliding { .. }));
+        let frame = self.floats.iter().any(|f| f.bubble.as_ref().is_some_and(|b| b.animating()) || matches!(f.motion, Motion::Sliding { .. }));
         for (want, armed, id, interval) in [(tick, &mut self.tick_armed, TICK, 60), (frame, &mut self.frame_armed, FRAME, 16)] {
             if want != *armed {
                 unsafe {
@@ -741,7 +1032,7 @@ fn run(ready: &AtomicIsize, rx: mpsc::Receiver<Command>, options: Options, label
     EVENT_HOST.with(|cell| cell.set(host.0 as isize));
     let hook = unsafe { SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, None, Some(move_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
     let mut worker = Worker {
-        host, options: None, labels, floats: Vec::new(), displays: Vec::new(), refreshed: Instant::now(), drag: None,
+        host, options: None, labels, floats: Vec::new(), sizes: Default::default(), displays: Vec::new(), refreshed: Instant::now(), drag: None,
         tick_armed: false, frame_armed: false,
     };
     worker.configure(Some(options));
@@ -762,6 +1053,7 @@ fn run(ready: &AtomicIsize, rx: mpsc::Receiver<Command>, options: Options, label
         if msg.hwnd == host {
             match msg.message {
                 WAKE => continue,
+                strip::INPUT => worker.strip_input(h(msg.wParam.0 as isize), msg.lParam.0),
                 MOVED => worker.moved(msg.lParam.0),
                 WM_HOTKEY => worker.keyboard(),
                 WM_TIMER if msg.wParam.0 == TICK => worker.tick(),
@@ -787,6 +1079,22 @@ fn run(ready: &AtomicIsize, rx: mpsc::Receiver<Command>, options: Options, label
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_frames_are_allowed_but_tool_windows_are_not() {
+        assert!(application_style(0));
+        assert!(application_style(WS_EX_APPWINDOW.0));
+        assert!(!application_style(WS_EX_TOOLWINDOW.0));
+        assert!(application_style(WS_EX_TOOLWINDOW.0 | WS_EX_APPWINDOW.0));
+    }
+
+    #[test]
+    fn shortcut_accepts_the_shipped_default_and_legacy_syntax() {
+        let parsed = parse_shortcut("Ctrl+Alt+F").unwrap();
+        assert_eq!(parsed.1, 0x46);
+        assert_eq!(Some(parsed), parse_shortcut("ctrl-alt-f"));
+        assert!(parse_shortcut("F").is_none());
+    }
 
     #[test]
     fn original_maximized_placement_survives_and_is_relocated_if_its_monitor_is_gone() {

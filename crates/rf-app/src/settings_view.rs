@@ -3,6 +3,7 @@
 //! description, and its control (a switch, a drop-down that opens our Acrylic menu, buttons) —
 //! or an expander with child settings.
 
+use crate::settings_find::{FIND_PEAK, FIND_PULSES, FIND_PULSE_MS, find_mark_for, pulse_opacity};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -151,12 +152,16 @@ thread_local! {
     /// The setting a search result was picked for (issue 126): its row is marked, and the page is scrolled to it once.
     static FIND: std::cell::RefCell<Option<FindTarget>> = const { std::cell::RefCell::new(None) };
     /// The settings page's scroll, for that one scroll (set by every [`render`]).
+    /// How many settings were picked from the search so far (names each pick's pulse).
+    static FIND_PICKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PAGE_SCROLL: std::cell::RefCell<Option<ScrollHandle>> = const { std::cell::RefCell::new(None) };
 }
 
 struct FindTarget {
     title: String,
     scrolled: bool,
+    /// Which pick this is: a second pick while the first still pulses restarts the pulse on its row (and its timer ends only its own).
+    generation: u64,
 }
 
 thread_local! {
@@ -314,16 +319,33 @@ fn desc_toggle(title: &str) {
     });
 }
 
-/// How long the picked setting's row stays marked.
-const FIND_MARK_FOR: std::time::Duration = std::time::Duration::from_millis(1600);
-
 /// A setting's row as drawn: when a search result was picked for it, with a soft accent wash, and the page scrolled (at its first paint)
 /// so that the row stands near the top.
 pub(crate) fn found_mark<E: Styled + ParentElement>(title: &str, p: &Palette, row: E) -> E {
-    if collecting() || !FIND.with(|f| f.borrow().as_ref().is_some_and(|t| t.title == title)) {
+    if collecting() {
         return row;
     }
-    row.relative().rounded(theme::RADIUS).bg(p.accent.opacity(0.18)).child(
+    let Some(generation) = FIND.with(|f| f.borrow().as_ref().filter(|t| t.title == title).map(|t| t.generation)) else {
+        return row;
+    };
+    // the wash over the row (not its own background: the rows under it keep theirs): steady with animations off, else pulsing; one
+    // animation per pick, so a pick made while another runs starts the pulse over
+    let wash = div().absolute().inset_0().rounded(theme::RADIUS);
+    let wash = if crate::settings::animations() {
+        let accent = p.accent;
+        wash.with_animation(
+            ElementId::Name(format!("find-pulse-{generation}").into()),
+            Animation::new(std::time::Duration::from_millis(FIND_PULSE_MS * FIND_PULSES as u64)),
+            move |el, t| {
+                let o = pulse_opacity(t);
+                el.bg(accent.opacity(o)).border_1().border_color(accent.opacity((o * 2.5).min(1.0)))
+            },
+        )
+        .into_any_element()
+    } else {
+        wash.bg(p.accent.opacity(FIND_PEAK)).into_any_element()
+    };
+    row.relative().rounded(theme::RADIUS).child(wash).child(
         canvas(
             |_, _, _| (),
             |bounds, _, window, _| {
@@ -369,6 +391,7 @@ const SEARCH_WORDS: &[(&str, &str)] = &[
     ("Dock boyutu", "size bigger smaller icons tray scale boyut büyük küçük simge tepsi"),
     ("Sıkışık tepsi", "tray icons spacing system tray notification area tepsi simge aralık bildirim alanı"),
     ("Windows Görev Yöneticisi yerine HyperTask'ı aç", "task manager taskmgr ctrl shift esc görev yöneticisi"),
+    ("Ctrl+Shift+Esc HyperTask'i açsın", "task manager taskmgr ctrl shift esc shortcut keyboard görev yöneticisi kısayol tuş"),
     ("Klasör boyutlarını hesapla", "folder size sizes size column klasör boyutu boyut sütunu"),
     ("Küçük resimleri göster", "thumbnails previews pictures images önizleme resim görsel"),
     ("Boşluk QuickLook'u açsın", "space spacebar preview quick look boşluk tuşu önizleme"),
@@ -381,6 +404,7 @@ const SEARCH_WORDS: &[(&str, &str)] = &[
     ("Windows kabuğu olarak rustyfiles (deneysel)", "shell explorer.exe replace explorer desktop taskbar start menu kabuk masaüstü görev çubuğu başlat"),
     ("Pencere kapatılınca arka planda çalışmaya devam et", "background tray fast start win+e speed arka plan tepsi hızlı açılış"),
     ("Windows başladığında rustyfiles'ı aç", "startup autostart boot sign in başlangıç otomatik başlat açılış"),
+    ("Ses simgesine sağ tık menüyü açsın", "sound volume right click menu output devices speakers mixer ses sağ tık menü çıkış aygıtı hoparlör karıştırıcı"),
     ("Yeniden başlat ve kapat sormadan çalışsın", "shutdown power confirm confirmation restart yeniden başlat kapat onay"),
 ];
 
@@ -1455,12 +1479,23 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
 /// Marks a setting's row for a moment and scrolls the page to it at its first paint (a search result or a related setting was
 /// picked: issue 126).
 pub(crate) fn mark_found(title: String, window: &mut Window, cx: &mut App) {
-    FIND.with(|f| *f.borrow_mut() = Some(FindTarget { title, scrolled: false }));
+    // (counted for good, not from the last pick: the animation of a finished pick must not be taken for the next one's)
+    let generation = FIND_PICKS.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
+    FIND.with(|f| *f.borrow_mut() = Some(FindTarget { title, scrolled: false, generation }));
     window
         .spawn(cx, async move |cx| {
-            cx.background_executor().timer(FIND_MARK_FOR).await;
+            cx.background_executor().timer(find_mark_for(crate::settings::animations())).await;
             let _ = cx.update(|window, _| {
-                FIND.with(|f| *f.borrow_mut() = None);
+                // (only this pick's own end: a later pick has its timer)
+                FIND.with(|f| {
+                    let mut f = f.borrow_mut();
+                    if f.as_ref().is_some_and(|t| t.generation == generation) {
+                        *f = None;
+                    }
+                });
                 window.refresh();
             });
         })
@@ -1739,7 +1774,8 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             }),
             sw("quick-search", p, s.quick_search, |s, v| s.quick_search = v),
         ),
-        card(p, L::Keyboard, t!("Kısayol"), Some(keys_desc), pill),
+        // (named: the page has two shortcut rows, and both read "Shortcut"; a reader took the second for a duplicate of the first)
+        card(p, L::Keyboard, t!("HyperSearch kısayolu"), Some(keys_desc), pill),
         card(
             p,
             L::FolderSearch,
@@ -1793,7 +1829,7 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             Some(t!("Kısayol ilk çıkarılabilir USB sürücüsünü zorla durdurur; durdurulmuş bir sürücü varsa onu yeniden bağlar. Zorla durdurma yönetici yardımcısını ister")),
             sw("usb-stop-hotkey", p, s.usb_stop_hotkey, |s, v| s.usb_stop_hotkey = v),
         ),
-        card(p, L::Keyboard, t!("Kısayol"), Some(usb_keys_desc), usb_pill),
+        card(p, L::Keyboard, t!("USB sürücüsünü durdurma kısayolu"), Some(usb_keys_desc), usb_pill),
     ]
 }
 

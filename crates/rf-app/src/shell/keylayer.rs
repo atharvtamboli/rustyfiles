@@ -136,6 +136,8 @@ pub trait Actions {
     fn toggle_control_centre(&mut self) -> bool;
     /// Win+N: the dock's notification panel, as a click on the bell. False when it could not be opened.
     fn toggle_notifications(&mut self) -> bool;
+    /// Ctrl+Shift+Esc: the HyperTask add-on, or Windows' Task Manager when it cannot be had.
+    fn open_task_manager(&mut self);
     /// An effect of the chord, for the open switcher.
     fn apply(&mut self, effect: Effect);
     /// Closes the switcher if one is open and says whether there was one.
@@ -303,6 +305,14 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
                 a.clip_key(key);
             }
         }
+        Posted::TaskManager => {
+            if log_only {
+                a.log("ctrl+shift+esc: would open the task manager (log only)");
+            } else {
+                a.open_task_manager();
+                a.log("ctrl+shift+esc: the task manager");
+            }
+        }
         Posted::Lost => {
             if !log_only && a.close_switcher() {
                 a.log("switcher: closed (the keyboard layer lost track of the chord)");
@@ -457,6 +467,11 @@ impl Actions for GpuiActions<'_> {
         crate::dock::toggle_notifications(self.cx)
     }
 
+    fn open_task_manager(&mut self) {
+        // (off the interface thread: the call is made on the shell thread inside; HyperTask first, Windows' Task Manager if it fails)
+        crate::dock::actions::open_task_manager_using(true);
+    }
+
     fn apply(&mut self, effect: Effect) {
         switcher::apply_effect(effect, self.cx);
     }
@@ -530,6 +545,29 @@ pub fn win_e_wanted(role: Role, default_fm: bool, dock_enabled: bool) -> bool {
     default_fm && (role == Role::Dock || !dock_enabled)
 }
 
+/// Whether this process takes Ctrl+Shift+Esc for HyperTask: the setting is on, the add-on is installed, and (in the file manager's
+/// process) no dock runs, so that one process takes it and never both. Needs no Windows key or Alt+Tab switch.
+pub fn task_manager_wanted(role: Role, setting: bool, installed: bool, dock_enabled: bool) -> bool {
+    setting && installed && (role == Role::Dock || !dock_enabled)
+}
+
+/// Whether the HyperTask add-on is installed, as the last look found it: 0 not looked yet, 1 no, 2 yes. [`watch`] looks again every few
+/// seconds off the interface thread (the add-on can be installed or removed from Settings in another process).
+static HYPERTASK_INSTALLED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn hypertask_installed() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    match HYPERTASK_INSTALLED.load(Relaxed) {
+        0 => {
+            // the first look, before the watch has made one: a small file and a stat
+            let yes = crate::addons::program("hypertask").is_some();
+            HYPERTASK_INSTALLED.store(if yes { 2 } else { 1 }, Relaxed);
+            yes
+        }
+        n => n == 2,
+    }
+}
+
 /// The file manager's process: whether the dock it leaves Win+E to answers on its pipe (read by [`watch`] every few seconds, off the
 /// UI thread). True until the first look, so a dock still starting is not raced for the key. Why (Discord, 2026-12-01): with the
 /// Dock switched on in Settings but its process gone (its windows closed), the file manager left Win+E to it and no one took the
@@ -578,12 +616,15 @@ pub fn watch(cx: &mut App, role: Role) {
             cx.background_executor().timer(Duration::from_secs(4)).await;
             let now = cx.update(|cx| (rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES), cx.try_global::<Settings>().is_some_and(|s| s.dock_enabled)));
             // (the file manager's process also asks whether the dock it would leave Win+E to is there at all)
+            let tm_on = cx.update(|cx| cx.try_global::<Settings>().is_some_and(|s| s.hypertask_key));
+            let tm_installed = cx.background_executor().spawn(async { crate::addons::program("hypertask").is_some() }).await;
+            HYPERTASK_INSTALLED.store(if tm_installed { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
             let answers = if role == Role::Main && now.1 { cx.background_executor().spawn(async { crate::dock::control::is_running() }).await } else { true };
             let was = DOCK_ANSWERS.swap(answers, std::sync::atomic::Ordering::Relaxed);
             if role == Role::Main && now.0 && now.1 && was != answers {
                 log::info!("keys: the dock {}", if answers { "answers again: Win+E is left to it" } else { "does not answer: the file manager takes Win+E" });
             }
-            let now = (now.0, now.1, answers);
+            let now = (now.0, now.1, answers, tm_on, tm_installed);
             if last.is_some_and(|l| l != now) || was != answers {
                 cx.update(|cx| apply(cx, role));
             }
@@ -601,7 +642,8 @@ fn apply(cx: &mut App, role: Role) {
     };
     let dock_enabled = dock_in_charge(role, cx.try_global::<Settings>().is_some_and(|s| s.dock_enabled), DOCK_ANSWERS.load(std::sync::atomic::Ordering::Relaxed));
     let win_e = win_e_wanted(role, rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES), dock_enabled);
-    if !win && !alt && !win_e {
+    let task_manager = task_manager_wanted(role, cx.try_global::<Settings>().is_some_and(|s| s.hypertask_key), hypertask_installed(), dock_enabled);
+    if !win && !alt && !win_e && !task_manager {
         stop_because(cx, "both settings are off");
         if role == Role::Dock {
             note_hook(win, alt, true);
@@ -613,9 +655,12 @@ fn apply(cx: &mut App, role: Role) {
     }
     let combos = role == Role::Dock && combos_wanted(win, super::live::current());
     let win_search = cx.try_global::<Settings>().is_some_and(|s| s.dock_win_search);
+    // (the same chord as a registered hotkey: the hook does not see keys pressed over a program running as administrator)
+    crate::snip::set_backup_hotkey(combos, cx);
     let host = cx.global_mut::<KeysHost>();
     host.service.set_combos(combos);
     host.service.set_win_e(win_e);
+    host.service.set_task_manager(task_manager);
     // (the dock stands in for Windows' taskbar, whose Win+1 .. Win+9 then do nothing: issue 91, beside Explorer too)
     host.service.set_digits(role == Role::Dock && win && dock_enabled);
     // (Win+S and Win+Q only when asked for: Windows' search is what they always opened)
@@ -633,6 +678,10 @@ fn apply(cx: &mut App, role: Role) {
                 // (with Win+E taken for the default file manager, only the other three chords are left to Explorer)
                 line = line.replace("Win+E, Win+D, Win+R and Win+Shift+S are left to Explorer", "Win+D, Win+R and Win+Shift+S are left to Explorer");
                 line = if win || alt { format!("{line}; Win+E opens rustyfiles (the default file manager)") } else { "keys: ready - Win+E opens rustyfiles (the default file manager)".to_string() };
+            }
+            if task_manager {
+                // (Ctrl+Shift+Esc needs no other switch: the line says it, whatever else is on)
+                line = if win || alt || win_e { format!("{line}; Ctrl+Shift+Esc opens HyperTask") } else { "keys: ready - Ctrl+Shift+Esc opens HyperTask".to_string() };
             }
             if line != host.last_ready {
                 log::info!("{line}");
@@ -678,6 +727,7 @@ fn stop_because(cx: &mut App, why: &str) {
     }
     let mut host = cx.remove_global::<KeysHost>();
     host.service.stop_because(why);
+    crate::snip::set_backup_hotkey(false, cx);
     // (the panel's keys went with the layer: the panel goes too, and the history stops listening, since nothing can open it now)
     crate::clip_panel::close(cx);
     crate::clip_panel::sync(cx);
@@ -788,6 +838,7 @@ mod tests {
         snips: u32,
         input_panels: Vec<View>,
         clip_keys: Vec<ClipKey>,
+        task_managers: u32,
         layouts: u32,
         apps: Vec<u8>,
         searches: u32,
@@ -854,6 +905,9 @@ mod tests {
         }
         fn toggle_notifications(&mut self) -> bool {
             true
+        }
+        fn open_task_manager(&mut self) {
+            self.task_managers += 1;
         }
         fn apply(&mut self, effect: Effect) {
             self.applied.push(effect);
@@ -1156,6 +1210,27 @@ mod tests {
         handle(Posted::WinCombo(rf_win::winkey::Combo::Settings), false, &shared(), &mut f);
         assert_eq!(f.settings, 1);
         assert_eq!(f.lines.last().unwrap(), "win+i: opened Windows Settings");
+    }
+
+    #[test]
+    fn ctrl_shift_esc_opens_the_task_manager_and_says_so() {
+        let mut f = Fake::default();
+        handle(Posted::TaskManager, false, &shared(), &mut f);
+        assert_eq!(f.task_managers, 1);
+        assert_eq!(f.lines, vec!["ctrl+shift+esc: the task manager"]);
+        let mut f = Fake::default();
+        handle(Posted::TaskManager, true, &shared(), &mut f);
+        assert_eq!(f.task_managers, 0, "log only: nothing opens");
+    }
+
+    #[test]
+    fn ctrl_shift_esc_is_taken_by_one_process_only_and_only_with_the_add_on() {
+        use super::{Role, task_manager_wanted};
+        assert!(!task_manager_wanted(Role::Dock, false, true, true), "the setting is off: never");
+        assert!(!task_manager_wanted(Role::Dock, true, false, true) && !task_manager_wanted(Role::Main, true, false, false), "no add-on: Windows keeps the key");
+        assert!(task_manager_wanted(Role::Dock, true, true, true), "the dock runs: the dock takes it");
+        assert!(!task_manager_wanted(Role::Main, true, true, true), "... and the file manager leaves it to the dock");
+        assert!(task_manager_wanted(Role::Main, true, true, false), "no dock: the file manager takes it");
     }
 
     #[test]

@@ -1,0 +1,60 @@
+name: HyperFloat Windows preview
+on:
+  push:
+    branches: [feature/hyperfloat-v2]
+    paths:
+      - 'Cargo.toml'
+      - '.github/workflows/hyperfloat-preview.yml'
+      - 'crates/rf-win/src/dock/hyperfloat/**'
+      - 'crates/rf-app/src/dock/hyperfloat.rs'
+      - 'crates/rf-app/src/dock_page.rs'
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.repository == 'atharvtamboli/rustyfiles'
+    runs-on: windows-latest
+    timeout-minutes: 105
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'false'
+      CARGO_NET_RETRY: '5'
+      RUSTYFILES_CONFIG_DIR: ${{ github.workspace }}\fixture-settings
+      RUSTYFILES_MULTI_INSTANCE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-x64
+          cache-on-failure: true
+      - name: Build x64
+        run: cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate
+      - name: Package without publishing
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory publish,preview | Out-Null
+          Copy-Item target/release/rustyfiles.exe, target/release/directlook.exe, target/release/rustyfiles-shellguard.exe, target/release/rustyfiles-elevated.exe, target/release/rustyfiles_dialog.dll, LICENSE publish
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          dotnet tool install -g vpk --version 1.2.161
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          vpk pack -u rustyfiles-atharv -v $version -p publish -e rustyfiles.exe --packTitle "RustyFiles - Atharv Edition" --packAuthors "Özer Güzel, Atharv Tamboli" -i crates/rf-app/assets/rustyfiles.ico -s crates/rf-app/assets/splash.gif --splashProgressColor "#ff6a1a"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $prefix = "RustyFiles-$version-x64"
+          Copy-Item Releases/*-Setup.exe "preview/$prefix-Setup.exe"
+          Copy-Item Releases/*-Portable.zip "preview/$prefix-Portable.zip"
+          Expand-Archive "preview/$prefix-Portable.zip" check
+          foreach ($path in '.portable','Update.exe','current/rustyfiles.exe','current/rustyfiles_dialog.dll') {
+            if (!(Test-Path "check/$path")) { throw "Missing portable component $path" }
+          }
+          $files = Get-ChildItem preview -File
+          if ($files.Count -ne 2) { throw 'Incomplete preview' }
+          $files | ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() )  $($_.Name)" } |
+            Tee-Object -FilePath preview/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HyperFloat-Preview-x64
+          path: preview/
+          compression-level: 0
+          if-no-files-found: error

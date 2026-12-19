@@ -22,8 +22,12 @@ pub fn under(cx: &App, roots: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// Tags go where a finished move took their items (`moves` from `rf_core::tags::moved_to`).
+/// The deepest first: a folder's move carries what is tagged inside it, so an item with a
+/// place of its own in the list (a "keep both" name) must land before its folder is read.
 pub fn follow(cx: &mut App, moves: &[(PathBuf, PathBuf)]) {
     if !moves.is_empty() {
+        let mut moves: Vec<&(PathBuf, PathBuf)> = moves.iter().collect();
+        moves.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
         update(cx, |t| moves.iter().for_each(|(from, to)| t.moved(from, to)));
     }
 }

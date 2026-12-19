@@ -301,7 +301,40 @@ pub fn open_with(path: &Path) -> anyhow::Result<()> {
 
 /// Shows the Windows properties dialog for the item.
 pub fn properties(path: &Path) -> anyhow::Result<()> {
+    // A known folder (Downloads, Pictures, Music... wherever it was moved to) is opened by the item the shell has for it, not by its
+    // path: only that item's sheet has the Location tab, and a folder moved to a drive's root would show the drive's sheet without it.
+    if let Some(id) = crate::known::known_folder_id_for(path) {
+        match off_ui(|| known_folder_properties(&id)) {
+            Ok(()) => return Ok(()),
+            Err(e) => log::warn!("properties of a known folder {}: {e:#}; by its path instead", path.display()),
+        }
+    }
     exec(path, Some("properties"), None)
+}
+
+fn known_folder_properties(id: &windows::core::GUID) -> anyhow::Result<()> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderIDList};
+    ensure_com();
+    let verb = wide("properties");
+    let (mon_mask, monitor) = launch_monitor();
+    // SAFETY: the ID list is ours until it is freed below; the call returns when the sheet is closed (SEE_MASK_NOASYNC)
+    unsafe {
+        let pidl = SHGetKnownFolderIDList(id, KF_FLAG_DEFAULT.0 as u32, None)?;
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: mon_mask | SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpVerb: PCWSTR(verb.as_ptr()),
+            lpIDList: pidl as *mut _,
+            nShow: SW_SHOWNORMAL.0,
+            Anonymous: monitor,
+            ..Default::default()
+        };
+        let r = ShellExecuteExW(&mut info);
+        CoTaskMemFree(Some(pidl as *const _));
+        r?;
+    }
+    Ok(())
 }
 
 /// Settings > Developer tools > "Terminal": the program "Open in Terminal" starts (issue 224), and the Windows Terminal profile or

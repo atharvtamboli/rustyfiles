@@ -1819,6 +1819,13 @@ pub(crate) fn names_no_folder(msg: &str) -> bool {
     t.is_empty() || t == WIN_E_ARG || t == rf_core::history::HOME_SHELL_PARSING
 }
 
+/// [`names_no_folder`], and with Settings → `this_pc_opens_home` on also a request for This PC (the Dock's This PC and File Explorer
+/// buttons, a shortcut to `shell:MyComputerFolder` or `::{20D04FE0-...}`): This PC opens as Home then, so such a request has nothing
+/// to show that Home does not, and it got a Home tab per start.
+pub(crate) fn names_no_folder_for(msg: &str, this_pc_opens_home: bool) -> bool {
+    names_no_folder(msg) || (this_pc_opens_home && parse_launch(msg).0.is_this_pc())
+}
+
 pub fn route_ipc(msg: String, cx: &mut App) {
     route_ipc_shown(msg, cx);
 }
@@ -1896,7 +1903,7 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         None => (msg, false),
     };
     // Settings → `reuse_window_on_launch`: a start with no folder only brings the open window forward, no new tab
-    if names_no_folder(&msg) && !ours && cx.global::<crate::settings::Settings>().reuse_window_on_launch && bring_forward_open_window(cx) {
+    if names_no_folder_for(&msg, cx.global::<crate::settings::Settings>().this_pc_opens_home) && !ours && cx.global::<crate::settings::Settings>().reuse_window_on_launch && bring_forward_open_window(cx) {
         crate::shell::desktop::open::mark("main: the open window was brought forward, no tab");
         return true;
     }
@@ -2107,6 +2114,13 @@ mod search_history_tests {
 /// The pages a window keeps in one tab: asked for again, the tab that shows them comes to the front (issues 281, 300, 1412).
 fn one_tab_per_window(loc: &Location) -> bool {
     matches!(loc, Location::Settings | Location::RecycleBin | Location::Downloads)
+}
+
+/// Whether two places are the same one for a tab that is there already: equal, or This PC and Home when `this_pc_opens_home` turns
+/// This PC into Home.
+fn same_place(a: &Location, b: &Location, this_pc_opens_home: bool) -> bool {
+    let norm = |l: &Location| if this_pc_opens_home && l.is_this_pc() { Location::Home } else { l.clone() };
+    norm(a) == norm(b)
 }
 
 fn should_reuse_tab(loc: &Location, reuse_existing_tab: bool) -> bool {
@@ -2564,6 +2578,15 @@ impl Workspace {
                 timed_close_step("saving the session and the settings", || ws.update(cx, |w, cx| w.save_session(window, cx)));
             }
             timed_close_step("releasing the preview host", || Self::release_preview_host(window));
+            // The window goes off the screen NOW. What follows a closing window can take a while: when it was the last one, the
+            // quit waits for the search index to come to rest (`save_and_quit`, up to 2 s, on this thread on purpose), and the
+            // window is only destroyed after that. So the window stood there for a second or two after the click, longer the
+            // longer it had been open, because the index then has more to write (issue 3699, since 1.3.0; the cause was pointed
+            // out in pull request 3892). Hidden here, after the session was saved from it. Measured with a quit made to wait
+            // 1.5 s: the window was gone after 1510 ms without this and after 6 ms with it.
+            if let Some(h) = Self::hwnd(window) {
+                rf_win::window::hide(h);
+            }
             true
         });
         let prefs = cx.global::<crate::settings::Settings>().clone();
@@ -2726,7 +2749,13 @@ impl Workspace {
             None => this.open_tab(startup_folder(&prefs).map(Location::Path).unwrap_or(Location::Home), window, cx),
         }
         if let Some(loc) = extra_tab {
-            this.open_tab(loc, window, cx);
+            // The place Win+E asks for may be one of the restored tabs already (the session saved when the window last closed has the
+            // tab this very request added): it comes to the front instead of one more tab of the same place each time the window is
+            // closed and Win+E opens it again.
+            match this.tab_showing_place(&loc, prefs.this_pc_opens_home, cx) {
+                Some(ix) => this.activate(ix, window, cx),
+                None => this.open_tab(loc, window, cx),
+            }
         }
         // The tabs a window opens WITH are simply there: the opening animation is for a tab that is opened in a window one is looking
         // at. WHY: `open_tab` started it for the first tab too, so every new window spent its first third of a second growing its
@@ -3178,6 +3207,7 @@ impl Workspace {
         }
         let sub = cx.subscribe_in(&tab, window, |this, emitter, ev: &FolderEvent, window, cx| match ev {
             FolderEvent::Picked(paths) => crate::picker::picked(this, paths.clone(), window, cx),
+            FolderEvent::PickerText(text) => crate::picker::pasted_text(this, text, window, cx),
             FolderEvent::SidebarMenu(path) => this.sidebar_menu(path.clone(), window, cx),
             FolderEvent::ToOtherPane(kind, paths) => {
                 if let Some(other) = this.other_pane(emitter) {
@@ -3317,6 +3347,13 @@ impl Workspace {
     }
 
     /// A tab that shows `loc` in one of its panes: the active one when it does, else the first.
+    /// The tab (the one in front first) that shows `loc`, with This PC and Home taken for one place when `this_pc_opens_home` sends
+    /// This PC to Home.
+    fn tab_showing_place(&self, loc: &Location, this_pc_opens_home: bool, cx: &App) -> Option<usize> {
+        let shows = |t: &Tab| std::iter::once(&t.left).chain(t.right.as_ref()).any(|v| same_place(v.read(cx).location(), loc, this_pc_opens_home));
+        if self.tabs.get(self.active).is_some_and(shows) { Some(self.active) } else { self.tabs.iter().position(shows) }
+    }
+
     fn tab_showing(&self, loc: &Location, cx: &App) -> Option<usize> {
         let shows = |t: &Tab| std::iter::once(&t.left).chain(t.right.as_ref()).any(|v| v.read(cx).location() == loc);
         if self.tabs.get(self.active).is_some_and(shows) { Some(self.active) } else { self.tabs.iter().position(shows) }
@@ -5328,6 +5365,9 @@ impl Workspace {
                             crate::glass::LensShape::Tab { radius: f32::from(theme::RADIUS) },
                         ))
                     })
+                    // the active tab names its colour too: an inherited one is the platform's default, white on Linux (the title
+                    // of the active tab was not seen there)
+                    .when(active, |d| d.text_color(p.text))
                     .when(!active, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
                     // the ring of Tab's round on the tab bar: laid over the tab, not a border of it, so nothing in it moves
                     .when(ringed == Some(i), |d| {
@@ -6395,6 +6435,11 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(p.display().to_string()))
             })),
         ]);
+        // Linux: a network place GVfs connected (the sidebar's Network section) is disconnected from here
+        #[cfg(target_os = "linux")]
+        if rf_win::gvfs::mount_label(&path).is_some() {
+            items.push(Item::action(t!("Disconnect"), MenuIcon::Lucide(L::Eject), with(|ws, p, w, cx| ws.disconnect_network_place(p, w, cx))));
+        }
         // (a folder pinned from inside an archive, a pinned FTP folder: no terminal can start there)
         if crate::ctx_menu::can_open_terminal(&path) {
             items.extend([
@@ -6443,6 +6488,20 @@ impl Workspace {
                 crate::properties_view::open(vec![p], ws.images.clone(), cx);
             }))
             .hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)),
+        ]);
+        // Windows' own property sheet (General, Sharing, Security, Location, Previous versions, Customize). A known folder (Downloads,
+        // Pictures, Music, Videos...) is opened by the shell's item for it, so its Location tab is there. Not for a server's folder or
+        // the inside of an archive: Windows has nothing to show for them.
+        if !rf_win::ftp::is_remote(&path) && crate::archive_view::split_inside(&path).is_none() {
+            items.push(Item::action(t!("Windows özellikleri…"), MenuIcon::Lucide(L::ExternalLink), with(|_, p, _, _| {
+                std::thread::spawn(move || {
+                    if let Err(e) = rf_win::shell::properties(&p) {
+                        log::warn!("Windows properties of {}: {e:#}", p.display());
+                    }
+                });
+            })));
+        }
+        items.extend([
             Item::Separator,
             Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: MenuIcon::Lucide(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None },
         ]);
@@ -11779,6 +11838,8 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| this.close_other_tabs(window, cx)))
             .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| this.close_all_tabs(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTabsToRight, window, cx| this.close_tabs_to_side(this.active, true, window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTabsToLeft, window, cx| this.close_tabs_to_side(this.active, false, window, cx)))
             .on_action(cx.listener(|this, _: &SplitPaneSideBySide, window, cx| this.split_pane(true, window, cx)))
             .on_action(cx.listener(|this, _: &SplitPaneStacked, window, cx| this.split_pane(false, window, cx)))
             .on_action(cx.listener(|this, _: &CloseActivePane, window, cx| this.close_active_pane(window, cx)))
@@ -13300,6 +13361,20 @@ mod picker_single_pane_tests {
     }
 
     #[test]
+    fn a_restored_tab_of_the_place_win_e_asks_for_is_not_added_again() {
+        use super::same_place;
+        let this_pc = Location::this_pc();
+        let folder = Location::Path(PathBuf::from("C:/Users"));
+        assert!(same_place(&Location::Home, &Location::Home, false));
+        assert!(same_place(&this_pc, &this_pc, false));
+        assert!(!same_place(&this_pc, &Location::Home, false), "two places while This PC stays This PC");
+        assert!(same_place(&this_pc, &Location::Home, true), "This PC opens Home: the restored Home tab is the one");
+        assert!(same_place(&Location::Home, &this_pc, true));
+        assert!(!same_place(&folder, &Location::Home, true));
+        assert!(!same_place(&folder, &this_pc, true));
+    }
+
+    #[test]
     fn should_reuse_tab_respects_setting_and_keeps_one_tab_pages() {
         let folder = Location::Path(PathBuf::from(r"C:\Users"));
         assert!(!super::should_reuse_tab(&folder, false));
@@ -13324,6 +13399,26 @@ mod launch_reuse_tests {
         }
         for m in [r"C:\Users", "shell:RecycleBinFolder", "--quick-search", "\u{1}select:C:/a.txt"] {
             assert!(!names_no_folder(m), "{m:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod this_pc_start_tests {
+    use super::{WIN_E_PLACE, names_no_folder_for};
+
+    #[test]
+    fn a_request_for_this_pc_names_no_folder_when_this_pc_opens_home() {
+        let this_pc = [WIN_E_PLACE, "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"];
+        for m in this_pc {
+            assert!(names_no_folder_for(m, true), "{m:?}: This PC is Home, the open window shows it");
+            assert!(!names_no_folder_for(m, false), "{m:?}: This PC stays a place of its own: a tab, as before");
+        }
+        for m in ["", "--win-e", "shell:Home"] {
+            assert_eq!(names_no_folder_for(m, true), names_no_folder_for(m, false), "{m:?}");
+        }
+        for m in ["C:/Users", "shell:RecycleBinFolder", "--quick-search"] {
+            assert!(!names_no_folder_for(m, true), "{m:?}");
         }
     }
 }

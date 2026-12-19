@@ -466,6 +466,7 @@ pub(super) fn minidump(path: &Path, tr: Tr) -> Result<String> {
 
 // ---------------------------------------------------------------- prefetch
 
+#[cfg(windows)]
 #[link(name = "ntdll")]
 unsafe extern "system" {
     fn RtlGetCompressionWorkSpaceSize(format: u16, buffer_size: *mut u32, fragment_size: *mut u32) -> i32;
@@ -474,6 +475,7 @@ unsafe extern "system" {
 
 /// Windows 8 and later store prefetch files compressed ("MAM", Xpress Huffman): Windows' own
 /// decompressor opens them.
+#[cfg(windows)]
 fn prefetch_bytes(raw: Vec<u8>) -> Result<Vec<u8>> {
     if !raw.starts_with(b"MAM") {
         return Ok(raw);
@@ -497,6 +499,16 @@ fn prefetch_bytes(raw: Vec<u8>) -> Result<Vec<u8>> {
     }
     out.truncate(done as usize);
     Ok(out)
+}
+
+/// Elsewhere (rf-linux compiles this file too) there is no Xpress Huffman decompressor: a compressed
+/// prefetch file, met on a Windows partition, says it cannot be opened; an uncompressed one still shows.
+#[cfg(not(windows))]
+fn prefetch_bytes(raw: Vec<u8>) -> Result<Vec<u8>> {
+    if raw.starts_with(b"MAM") {
+        bail!(crate::tr::tr("Prefetch dosyası açılamadı"));
+    }
+    Ok(raw)
 }
 
 /// (program, run count, last runs as Unix ms, files it loaded) of a decompressed prefetch file.
@@ -694,5 +706,15 @@ mod tests {
         assert_eq!((name.as_str(), count, times, files.len()), ("NOTEPAD.EXE", 42, vec![1_767_225_600_000], 2));
         assert!(files[1].ends_with("NTDLL.DLL"));
         assert!(prefetch_parse(b"not a prefetch file").is_err());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn without_windows_a_compressed_prefetch_file_is_refused() {
+        let mut mam = b"MAM\x04".to_vec();
+        mam.extend_from_slice(&0x400u32.to_le_bytes());
+        mam.extend_from_slice(&[0u8; 64]);
+        assert!(prefetch_bytes(mam).is_err());
+        assert_eq!(prefetch_bytes(b"\x1e\0\0\0SCCA".to_vec()).unwrap(), b"\x1e\0\0\0SCCA");
     }
 }

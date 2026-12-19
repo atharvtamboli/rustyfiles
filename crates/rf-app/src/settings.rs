@@ -1852,6 +1852,9 @@ pub struct Settings {
     /// level and the programs that play on it, as EarTrumpet's flyout) instead of with nothing opened out (off). Only with our own
     /// control centre; the wheel over the symbol is the system's volume either way.
     pub dock_volume_mixer: bool,
+    /// A right click on the dock's volume symbol opens its menu (sound settings, volume mixer, hide this icon, dock settings), as
+    /// the network symbol's does (off). Off: the released behaviour, the output devices at once. The left click is the same either way.
+    pub dock_volume_right_click_menu: bool,
     /// The parts of our control centre the user hid (Settings > Dock): names of `dock::cc_model::PARTS` (a tile, a card, the row of
     /// quick buttons) and of single quick buttons (`Quick::key`). Empty: everything the machine has is shown.
     pub dock_cc_hidden: Vec<String>,
@@ -1919,6 +1922,10 @@ pub struct Settings {
     /// Task Manager from the Dock (the menu of a right click on an island's empty glass, Start) is the HyperTask add-on when it is
     /// installed, not Windows' own (off; issue 1096).
     pub dock_hypertask: bool,
+    /// Ctrl+Shift+Esc opens the HyperTask add-on instead of Windows' Task Manager, caught by the keyboard layer, so that no
+    /// administrator right or registry change is needed (off). Only while the add-on is installed; Windows' Task Manager is the way
+    /// out when it fails to start.
+    pub hypertask_key: bool,
     /// The Dock's clock shows the seconds, and is then drawn again every second (off by default).
     pub dock_clock_seconds: bool,
     /// The Dock's clock is the time alone, one line, without the date under it (off). A user wanted the bar as quiet as a clock
@@ -2028,6 +2035,16 @@ pub struct Settings {
     pub dock_hyperfloat_animation: u8,
     pub dock_hyperfloat_bubble_size: u8,
     pub dock_hyperfloat_edge: u8,
+    pub dock_hyperfloat_bar: bool,
+    pub dock_hyperfloat_pin: bool,
+    pub dock_hyperfloat_magnet: bool,
+    pub dock_hyperfloat_stack: bool,
+    pub dock_hyperfloat_remember: bool,
+    pub dock_hyperfloat_opacity: u8,
+    pub dock_hyperfloat_inactive: u8,
+    pub dock_hyperfloat_width: u8,
+    pub dock_hyperfloat_height: u8,
+    pub dock_hyperfloat_exclude: String,
     pub dock_hyperfloat_shortcut: String,
     /// A middle click on a window's card in the hover preview asks that window to close, as on Windows' taskbar (off).
     pub dock_preview_middle_close: bool,
@@ -2554,6 +2571,7 @@ impl Default for Settings {
             dock_own_control_centre: true,
             dock_volume_preview_sound: false,
             dock_volume_mixer: false,
+            dock_volume_right_click_menu: false,
             dock_cc_hidden: Vec::new(),
             dock_own_calendar: true,
             dock_own_notifications: true,
@@ -2577,6 +2595,7 @@ impl Default for Settings {
             dock_performance: false,
             dock_show_desktop: false,
             dock_hypertask: false,
+            hypertask_key: false,
             dock_clock_seconds: false,
             dock_clock_hide_date: false,
             dock_battery_level: false,
@@ -2620,9 +2639,19 @@ impl Default for Settings {
             dock_hyperfloat_hover_delay: 1,
             dock_hyperfloat_retract_delay: 8,
             dock_hyperfloat_size: 40,
-            dock_hyperfloat_animation: 18,
-            dock_hyperfloat_bubble_size: 64,
+            dock_hyperfloat_animation: 26,
+            dock_hyperfloat_bubble_size: 52,
             dock_hyperfloat_edge: 1,
+            dock_hyperfloat_bar: true,
+            dock_hyperfloat_pin: false,
+            dock_hyperfloat_magnet: true,
+            dock_hyperfloat_stack: true,
+            dock_hyperfloat_remember: true,
+            dock_hyperfloat_opacity: 100,
+            dock_hyperfloat_inactive: 95,
+            dock_hyperfloat_width: 30,
+            dock_hyperfloat_height: 45,
+            dock_hyperfloat_exclude: String::new(),
             dock_hyperfloat_shortcut: "Ctrl+Alt+F".into(),
             dock_preview_middle_close: false,
             dock_app_menu: true,
@@ -4416,6 +4445,18 @@ mod dock_tests {
         let back = Settings::parse_lenient(&toml::to_string_pretty(&on).unwrap()).unwrap();
         assert!(back.dock_volume_mixer, "on survives a save and a load");
         assert!(!Settings::parse_lenient("dock_volume_mixer = \"yes\"\n").unwrap().dock_volume_mixer, "a wrong value falls back to the default");
+    }
+
+    /// The volume symbol's right click keeps the released behaviour unless the menu is asked for: off by default and for a file
+    /// from before it.
+    #[test]
+    fn the_volume_right_click_menu_is_off_unless_asked_for() {
+        assert!(!Settings::default().dock_volume_right_click_menu);
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_volume_right_click_menu, "a file from before it: off");
+        let on = Settings { dock_volume_right_click_menu: true, ..Default::default() };
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&on).unwrap()).unwrap();
+        assert!(back.dock_volume_right_click_menu, "on survives a save and a load");
+        assert!(!Settings::parse_lenient("dock_volume_right_click_menu = \"yes\"\n").unwrap().dock_volume_right_click_menu, "a wrong value falls back to the default");
     }
 
     #[test]

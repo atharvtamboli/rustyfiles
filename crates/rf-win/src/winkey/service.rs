@@ -185,6 +185,8 @@ pub struct KeyService<F: KeyFeed> {
     search: bool,
     /// Win+A and Win+N are wanted (see `set_panels`).
     panels: (bool, bool),
+    /// Ctrl+Shift+Esc is wanted (see `set_task_manager`).
+    task_manager: bool,
     mask_failures_logged: u32,
     /// Consecutive beats at which the chord was held and the keyboard said Alt was up.
     chord_strikes: u8,
@@ -225,6 +227,7 @@ impl<F: KeyFeed> KeyService<F> {
             digits: false,
             search: false,
             panels: (false, false),
+            task_manager: false,
             mask_failures_logged: 0,
             chord_strikes: 0,
             unanswered_strikes: 0,
@@ -261,7 +264,7 @@ impl<F: KeyFeed> KeyService<F> {
     /// removes everything when both are off. An error is a hook that could not be installed; the service keeps trying at its beats
     /// (within the limits above) as long as a setting is on.
     pub fn set_wanted(&mut self, win_key: bool, own_switcher: bool) -> anyhow::Result<()> {
-        if !win_key && !own_switcher && !self.win_e {
+        if !win_key && !own_switcher && !self.win_e && !self.task_manager {
             self.stop_because("both settings are off");
             return Ok(());
         }
@@ -281,6 +284,7 @@ impl<F: KeyFeed> KeyService<F> {
             shared.set_digits(self.digits);
             shared.set_search(self.search);
             shared.set_panels(self.panels.0, self.panels.1);
+            shared.set_task_manager(self.task_manager);
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let dispatcher = spawn_dispatcher(shared.clone(), stop.clone(), self.deliver.clone());
             // (the first beat, so that the hook does not start out failing open for a quarter of a second)
@@ -328,6 +332,15 @@ impl<F: KeyFeed> KeyService<F> {
         self.panels = (control_centre, notifications);
         if let Some(r) = &self.running {
             r.shared.set_panels(control_centre, notifications);
+        }
+    }
+
+    /// Ctrl+Shift+Esc opens the interface's task manager (true) instead of Windows'. Needs no other switch: call before
+    /// [`set_wanted`](Self::set_wanted), which starts the hook for it, like [`set_win_e`](Self::set_win_e).
+    pub fn set_task_manager(&mut self, on: bool) {
+        self.task_manager = on;
+        if let Some(r) = &self.running {
+            r.shared.set_task_manager(on);
         }
     }
 

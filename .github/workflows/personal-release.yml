@@ -24,6 +24,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test dock layout
         run: |
+          cargo test --release --locked -p rf-win --lib dock::hyperfloat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --release --locked -p rf-win --lib dock::thin
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --release --locked -p rf-app --lib dock::thin
@@ -49,6 +51,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           vpk pack -u rustyfiles-atharv -v $version -p publish -e rustyfiles.exe --packTitle "RustyFiles - Atharv Edition" --packAuthors "Özer Güzel, Atharv Tamboli" -i crates/rf-app/assets/rustyfiles.ico -s crates/rf-app/assets/splash.gif --splashProgressColor "#ff6a1a"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @(Get-ChildItem Releases/*-Setup.exe) + @(Get-ChildItem Releases/*-Portable.zip)
+          if ($files.Count -ne 2) { throw 'Missing Windows packages' }
+          $files | ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() )  $($_.Name)" } |
+            Set-Content SHA256SUMS.txt -Encoding ascii
       - name: Publish fork release
         run: |
           $tag = "${{ steps.version.outputs.tag }}"
@@ -62,4 +68,15 @@ jobs:
           git push origin "refs/tags/$tag"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           vpk upload github --repoUrl "https://github.com/$env:GITHUB_REPOSITORY" --token $env:GH_TOKEN --publish --releaseName "RustyFiles - Atharv Edition ${{ steps.version.outputs.version }}" --tag $tag
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release upload $tag SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory verify-download | Out-Null
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir verify-download --pattern "*-Setup.exe" --pattern "*-Portable.zip" --pattern "SHA256SUMS.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content verify-download/SHA256SUMS.txt | ForEach-Object {
+            $hash, $name = $_ -split '  ', 2
+            if ((Get-FileHash "verify-download/$name" -Algorithm SHA256).Hash.ToLower() -ne $hash) { throw "Checksum mismatch for $name" }
+          }
+          gh release view $tag --repo $env:GITHUB_REPOSITORY --json url,assets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

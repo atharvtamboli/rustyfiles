@@ -70,6 +70,13 @@ pub fn remove_archive_verbs(classes_root: &str) -> bool {
     removed
 }
 
+/// The classes another program's handler is looked for in, and what the backup calls each one's two values. `Directory` is a
+/// folder on a disk; `Drive` is a drive itself, and a program that registers for folders registers for it too (Discord, 2026-12-18:
+/// File Pilot's `Drive\shell\open` stayed after `Directory` had been taken over (`default_fm::take_over_folders`), so `D:` and the folders programs open through it
+/// still went to an exe that was gone).
+pub const HANDLER_CLASSES: [(&str, &str, &str, &str); 2] =
+    [("Directory", "ShellDefault", "OpenCommand", "Saved"), ("Drive", "DriveShellDefault", "DriveOpenCommand", "DriveSaved")];
+
 /// Where the other handler's values are kept while ours stand in their place (see [`take_over_folders`]).
 pub fn backup_key(classes_root: &str) -> String {
     format!(r"{}\rustyfiles\FolderHandlerBackup", software_root(classes_root))
@@ -78,19 +85,22 @@ pub fn backup_key(classes_root: &str) -> String {
 /// Puts back what [`take_over_folders`] replaced (nothing when it never ran).
 pub fn give_back_folders(classes_root: &str) {
     let Ok(backup) = CURRENT_USER.open(backup_key(classes_root)) else { return };
-    if backup.get_string("Saved").is_err() {
-        return;
-    }
-    let (default, open) = (backup.get_string("ShellDefault").unwrap_or_default(), backup.get_string("OpenCommand").unwrap_or_default());
-    if let Ok(base) = CURRENT_USER.create(classes_root) {
-        if open.is_empty() {
-            let _ = base.remove_tree(r"Directory\shell\open");
-        } else if let Ok(k) = base.create(r"Directory\shell\open\command") {
-            let _ = k.set_string("", &open);
-            let _ = k.remove_value("DelegateExecute");
+    // (each class that was taken over, `Directory` and `Drive`: see `HANDLER_CLASSES`)
+    for (class, default_name, open_name, saved_name) in HANDLER_CLASSES {
+        if backup.get_string(saved_name).is_err() {
+            continue;
         }
-        if let Ok(shell) = base.create(r"Directory\shell") {
-            let _ = if default.is_empty() { shell.remove_value("") } else { shell.set_string("", &default) };
+        let (default, open) = (backup.get_string(default_name).unwrap_or_default(), backup.get_string(open_name).unwrap_or_default());
+        if let Ok(base) = CURRENT_USER.create(classes_root) {
+            if open.is_empty() {
+                let _ = base.remove_tree(format!(r"{class}\shell\open"));
+            } else if let Ok(k) = base.create(format!(r"{class}\shell\open\command")) {
+                let _ = k.set_string("", &open);
+                let _ = k.remove_value("DelegateExecute");
+            }
+            if let Ok(shell) = base.create(format!(r"{class}\shell")) {
+                let _ = if default.is_empty() { shell.remove_value("") } else { shell.set_string("", &default) };
+            }
         }
     }
     let _ = CURRENT_USER.remove_tree(backup_key(classes_root));
