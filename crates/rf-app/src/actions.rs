@@ -125,6 +125,9 @@ gpui_kit::actions!(
         OpenInIde,
         ToggleTheme,
         CloseAllTabs,
+        // (the two rows of a tab's menu as commands, so that a key can be given to them: issue 3950)
+        CloseTabsToRight,
+        CloseTabsToLeft,
         SplitPaneSideBySide,
         SplitPaneStacked,
         CloseActivePane,

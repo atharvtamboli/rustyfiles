@@ -102,7 +102,7 @@ impl Store {
 
     /// Adds an entry. `None`: empty, or over its per-item cap, or it cannot fit because only pinned
     /// entries are left. The same content as an existing entry moves that one to the top (it keeps
-    /// its pin) and returns its id.
+    /// its pin, and takes the newest copy's paste effect) and returns its id.
     pub fn add(&mut self, kept: Kept, now_ms: u64) -> Option<u64> {
         if kept.is_empty() || kept.size() > self.item_cap(&kept) {
             return None;
@@ -110,11 +110,13 @@ impl Store {
         if let Some(pos) = self.list.iter().position(|e| e.kept.same_content(&kept)) {
             let mut e = self.list.remove(pos).unwrap();
             e.at_ms = now_ms;
+            // The newest copy decides how the entry pastes: the same files cut and then copied
+            // (or the other way round) stay one entry, but pasting it must do what was last
+            // asked, not what was first asked. The replaced copy is zeroed like any dropped one.
+            let mut old = std::mem::replace(&mut e.kept, kept);
+            old.wipe();
             let id = e.id;
             self.list.push_front(e);
-            // (the copy that was not kept is zeroed like any dropped entry)
-            let mut kept = kept;
-            kept.wipe();
             return Some(id);
         }
         let size = kept.size();
@@ -344,8 +346,15 @@ mod tests {
         let id = s.add(f(false), 1).unwrap();
         assert_eq!(s.add(f(true), 2), Some(id));
         assert_eq!(s.len(), 1);
+        // one entry, but it pastes the way the files were last taken: cut last, so a move;
+        // copied again after that, so a copy (keeping the first flag would move files the
+        // user had just copied)
+        assert!(matches!(s.get(id).map(|e| &e.kept), Some(Kept::Files { move_: true, .. })));
+        assert_eq!(s.add(f(false), 3), Some(id));
+        assert!(matches!(s.get(id).map(|e| &e.kept), Some(Kept::Files { move_: false, .. })));
+        assert_eq!(s.len(), 1);
         let other = Kept::Files { paths: vec![PathBuf::from("C:\\a.txt")], move_: false };
-        assert_ne!(s.add(other, 3), Some(id));
+        assert_ne!(s.add(other, 4), Some(id));
         assert_eq!(s.len(), 2);
     }
 

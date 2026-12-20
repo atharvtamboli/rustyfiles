@@ -1383,14 +1383,16 @@ pub const SELECT_TAB_PREFIX: &str = "\u{1}select-tab:";
 /// prefix plus the folder's parsing name (and, in a saved session, a tab and its name).
 pub const SHELL_PREFIX: &str = "rustyfiles-shell:";
 
-/// How a tab is kept in the saved session: a folder's path, a search's folder, the Recycle Bin
-/// and shell folders (a phone…) by name; other places come back as Home ("").
+/// How a tab is kept in the saved session: a folder's path, a search's folder, the Recycle Bin,
+/// Downloads, Settings and shell folders (a phone…) by name; other places come back as Home ("").
 fn session_text(loc: &Location) -> String {
     match loc {
         Location::Path(p) => rf_core::history::redact_credentials(&p.to_string_lossy()),
         Location::Search { root, .. } => root.to_string_lossy().into_owned(),
         Location::RecycleBin => "shell:RecycleBinFolder".into(),
         Location::Downloads => "rustyfiles:downloads".into(),
+        // (a Settings tab came back as Home after a restart, Discord 2026-12-20)
+        Location::Settings => "rustyfiles:settings".into(),
         Location::Shell { parsing, name } => format!("{SHELL_PREFIX}{parsing}\t{name}"),
         _ => String::new(),
     }
@@ -1757,7 +1759,7 @@ pub(crate) fn has_browser_window(cx: &App) -> bool {
     })
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum WindowStart {
     Default,
     At(Location),
@@ -1772,6 +1774,17 @@ impl From<Option<Location>> for WindowStart {
 
 pub(crate) fn can_restore_win_e_session(prefs: &crate::settings::Settings) -> bool {
     prefs.run_in_background && prefs.startup == crate::settings::StartupPref::Continue && !prefs.session_tabs.is_empty()
+}
+
+/// Only Win+E should inherit the explicit new-tab folder. Keep Explorer's
+/// Home/This PC choice as the fallback, and leave explicit shell paths alone.
+pub(crate) fn win_e_folder(msg: &str, prefs: &crate::settings::Settings) -> Option<Location> {
+    if msg.trim() != WIN_E_ARG { return None; }
+    startup_folder(prefs).map(Location::Path)
+}
+
+fn forwarded_launch(msg: &str, prefs: &crate::settings::Settings) -> (Location, Option<String>) {
+    win_e_folder(msg, prefs).map_or_else(|| parse_launch(msg), |folder| (folder, None))
 }
 
 pub(crate) fn startup_folder(prefs: &crate::settings::Settings) -> Option<PathBuf> {
@@ -1817,6 +1830,13 @@ fn launch_window_start(msg: &str, has_browser_window: bool, loc: Location, prefs
 pub(crate) fn names_no_folder(msg: &str) -> bool {
     let t = msg.trim();
     t.is_empty() || t == WIN_E_ARG || t == rf_core::history::HOME_SHELL_PARSING
+}
+
+/// [`names_no_folder`], and with Settings → `this_pc_opens_home` on also a request for This PC (the Dock's This PC and File Explorer
+/// buttons, a shortcut to `shell:MyComputerFolder` or `::{20D04FE0-...}`): This PC opens as Home then, so such a request has nothing
+/// to show that Home does not, and it got a Home tab per start.
+pub(crate) fn names_no_folder_for(msg: &str, this_pc_opens_home: bool) -> bool {
+    names_no_folder(msg) || (this_pc_opens_home && parse_launch(msg).0.is_this_pc())
 }
 
 pub fn route_ipc(msg: String, cx: &mut App) {
@@ -1896,14 +1916,14 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         None => (msg, false),
     };
     // Settings → `reuse_window_on_launch`: a start with no folder only brings the open window forward, no new tab
-    if names_no_folder(&msg) && !ours && cx.global::<crate::settings::Settings>().reuse_window_on_launch && bring_forward_open_window(cx) {
+    if names_no_folder_for(&msg, cx.global::<crate::settings::Settings>().this_pc_opens_home) && !ours && cx.global::<crate::settings::Settings>().reuse_window_on_launch && bring_forward_open_window(cx) {
         crate::shell::desktop::open::mark("main: the open window was brought forward, no tab");
         return true;
     }
     let (loc, select) = if msg.trim().is_empty() {
         (untargeted_launch_tab(cx.global::<crate::settings::Settings>()), None)
     } else {
-        parse_launch(&msg)
+        forwarded_launch(&msg, cx.global::<crate::settings::Settings>())
     };
     // the folder is read while its window or tab is made: the view takes the reading over (launch_prefetch)
     if let Location::Path(p) = &loc {
@@ -2109,6 +2129,13 @@ fn one_tab_per_window(loc: &Location) -> bool {
     matches!(loc, Location::Settings | Location::RecycleBin | Location::Downloads)
 }
 
+/// Whether two places are the same one for a tab that is there already: equal, or This PC and Home when `this_pc_opens_home` turns
+/// This PC into Home.
+fn same_place(a: &Location, b: &Location, this_pc_opens_home: bool) -> bool {
+    let norm = |l: &Location| if this_pc_opens_home && l.is_this_pc() { Location::Home } else { l.clone() };
+    norm(a) == norm(b)
+}
+
 fn should_reuse_tab(loc: &Location, reuse_existing_tab: bool) -> bool {
     one_tab_per_window(loc) || (!matches!(loc, Location::Home) && reuse_existing_tab)
 }
@@ -2295,9 +2322,9 @@ impl Workspace {
             cx.spawn_in(window, async move |this, cx| {
                 use futures::StreamExt;
                 while let Some(msg) = rx.next().await {
-                    let (loc, select) = parse_launch(&msg);
                     let ok = this
                         .update_in(cx, |ws, window, cx| {
+                            let (loc, select) = forwarded_launch(&msg, cx.global::<crate::settings::Settings>());
                             ws.open_tab_selecting(loc, select, window, cx);
                             window.activate_window();
                         })
@@ -2564,6 +2591,15 @@ impl Workspace {
                 timed_close_step("saving the session and the settings", || ws.update(cx, |w, cx| w.save_session(window, cx)));
             }
             timed_close_step("releasing the preview host", || Self::release_preview_host(window));
+            // The window goes off the screen NOW. What follows a closing window can take a while: when it was the last one, the
+            // quit waits for the search index to come to rest (`save_and_quit`, up to 2 s, on this thread on purpose), and the
+            // window is only destroyed after that. So the window stood there for a second or two after the click, longer the
+            // longer it had been open, because the index then has more to write (issue 3699, since 1.3.0; the cause was pointed
+            // out in pull request 3892). Hidden here, after the session was saved from it. Measured with a quit made to wait
+            // 1.5 s: the window was gone after 1510 ms without this and after 6 ms with it.
+            if let Some(h) = Self::hwnd(window) {
+                rf_win::window::hide(h);
+            }
             true
         });
         let prefs = cx.global::<crate::settings::Settings>().clone();
@@ -2726,7 +2762,13 @@ impl Workspace {
             None => this.open_tab(startup_folder(&prefs).map(Location::Path).unwrap_or(Location::Home), window, cx),
         }
         if let Some(loc) = extra_tab {
-            this.open_tab(loc, window, cx);
+            // The place Win+E asks for may be one of the restored tabs already (the session saved when the window last closed has the
+            // tab this very request added): it comes to the front instead of one more tab of the same place each time the window is
+            // closed and Win+E opens it again.
+            match this.tab_showing_place(&loc, prefs.this_pc_opens_home, cx) {
+                Some(ix) => this.activate(ix, window, cx),
+                None => this.open_tab(loc, window, cx),
+            }
         }
         // The tabs a window opens WITH are simply there: the opening animation is for a tab that is opened in a window one is looking
         // at. WHY: `open_tab` started it for the first tab too, so every new window spent its first third of a second growing its
@@ -3178,6 +3220,7 @@ impl Workspace {
         }
         let sub = cx.subscribe_in(&tab, window, |this, emitter, ev: &FolderEvent, window, cx| match ev {
             FolderEvent::Picked(paths) => crate::picker::picked(this, paths.clone(), window, cx),
+            FolderEvent::PickerText(text) => crate::picker::pasted_text(this, text, window, cx),
             FolderEvent::SidebarMenu(path) => this.sidebar_menu(path.clone(), window, cx),
             FolderEvent::ToOtherPane(kind, paths) => {
                 if let Some(other) = this.other_pane(emitter) {
@@ -3317,6 +3360,13 @@ impl Workspace {
     }
 
     /// A tab that shows `loc` in one of its panes: the active one when it does, else the first.
+    /// The tab (the one in front first) that shows `loc`, with This PC and Home taken for one place when `this_pc_opens_home` sends
+    /// This PC to Home.
+    fn tab_showing_place(&self, loc: &Location, this_pc_opens_home: bool, cx: &App) -> Option<usize> {
+        let shows = |t: &Tab| std::iter::once(&t.left).chain(t.right.as_ref()).any(|v| same_place(v.read(cx).location(), loc, this_pc_opens_home));
+        if self.tabs.get(self.active).is_some_and(shows) { Some(self.active) } else { self.tabs.iter().position(shows) }
+    }
+
     fn tab_showing(&self, loc: &Location, cx: &App) -> Option<usize> {
         let shows = |t: &Tab| std::iter::once(&t.left).chain(t.right.as_ref()).any(|v| v.read(cx).location() == loc);
         if self.tabs.get(self.active).is_some_and(shows) { Some(self.active) } else { self.tabs.iter().position(shows) }
@@ -3931,12 +3981,10 @@ impl Workspace {
         if let Some(dir) = self.tabs.get(ix).and_then(|t| tab_terminal_dir(t.view().read(cx).location())) {
             #[cfg(windows)]
             let in_explorer = dir.clone();
-            let open = move |_: &mut Window, cx: &mut App| {
+            let open = move |_: &mut Window, _: &mut App| {
                 let dir = dir.clone();
-                cx.background_spawn(async move {
-                    let _ = rf_win::shell::open_terminal(&dir);
-                })
-                .detach();
+                // (through the menu's path: it starts inalterm when that is the terminal chosen; this one opened Windows Terminal then)
+                crate::ctx_menu::open_terminal(dir);
             };
             items.insert(5, Item::action(t!("Terminalde aç"), MenuIcon::Lucide(L::SquareTerminal), open));
             // the tab's folder in Windows' own File Explorer, for what only Explorer's menus carry, such as an encryption
@@ -5211,7 +5259,10 @@ impl Workspace {
             let named_pin = pinned && custom.is_some();
             let title = custom.clone().unwrap_or(title);
             let tab_dir = location.path().map(Path::to_path_buf);
-            let shell_tab_icon = if windows_icons && matches!(&location, Location::Path(_)) {
+            let pack_tab_icon = self.tab_pack_icon(tab_dir.as_deref(), cx);
+            let shell_tab_icon = if pack_tab_icon.is_some() {
+                pack_tab_icon
+            } else if windows_icons && matches!(&location, Location::Path(_)) {
                 tab_dir.as_ref().and_then(|path| {
                     self.images.update(cx, |images, cx| {
                         images.shell_icon_ui(&path.to_string_lossy(), 16, cx)
@@ -5328,6 +5379,9 @@ impl Workspace {
                             crate::glass::LensShape::Tab { radius: f32::from(theme::RADIUS) },
                         ))
                     })
+                    // the active tab names its colour too: an inherited one is the platform's default, white on Linux (the title
+                    // of the active tab was not seen there)
+                    .when(active, |d| d.text_color(p.text))
                     .when(!active, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
                     // the ring of Tab's round on the tab bar: laid over the tab, not a border of it, so nothing in it moves
                     .when(ringed == Some(i), |d| {
@@ -5337,6 +5391,8 @@ impl Workspace {
                     // the path is in its tip)
                     .when(roomy, |d| {
                         d.child(match shell_tab_icon {
+                            // an animated pack icon plays only with an element id (scoped to this tab's id)
+                            Some(image) if image.frame_count() > 1 => img(image).size(px(14.)).flex_shrink_0().id("anim-icon").into_any_element(),
                             Some(image) => img(image).size(px(14.)).flex_shrink_0().into_any_element(),
                             None if windows_home_tab => crate::icons::windows_home_icon(px(14.)),
                             None => Icon::new(icon).size(px(14.)).flex_shrink_0().text_color(if active { p.accent } else { p.text_secondary }).into_any_element(),
@@ -5408,10 +5464,8 @@ impl Workspace {
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |_this, _, _, cx| {
                                     let dir = dir.clone();
-                                    cx.background_spawn(async move {
-                                        let _ = rf_win::shell::open_terminal(&dir);
-                                    })
-                                    .detach();
+                                    // (inalterm when it is the terminal chosen, as the menu's row; a Discord report, 2026-12-19)
+                                    crate::ctx_menu::open_terminal(dir);
                                 })),
                         )
                     })
@@ -5847,7 +5901,10 @@ impl Workspace {
         let title = custom.clone().unwrap_or(title);
         let tab_dir = location.path().map(Path::to_path_buf);
         let windows_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-        let shell_tab_icon = if windows_theme && matches!(&location, Location::Path(_)) {
+        let pack_tab_icon = self.tab_pack_icon(tab_dir.as_deref(), cx);
+        let shell_tab_icon = if pack_tab_icon.is_some() {
+            pack_tab_icon
+        } else if windows_theme && matches!(&location, Location::Path(_)) {
             tab_dir.as_ref().and_then(|path| {
                 self.images.update(cx, |images, cx| images.shell_icon_ui(&path.to_string_lossy(), 16, cx))
             })
@@ -5897,7 +5954,9 @@ impl Workspace {
             location: location.clone(),
             icon,
             windows_home: windows_home_tab,
-            pinned,
+            // The drag pill draws a "pinned" tab as its icon alone, centred. In the column that is what a collapsed row shows, while a
+            // pinned row of the open column shows its name too, so the pill follows the row's look rather than the pin.
+            pinned: collapsed,
             pill: size(px(width), px(VTAB_ROW_H)),
         };
         let accent = p.accent;
@@ -5919,6 +5978,8 @@ impl Workspace {
             .when(active, |d| d.bg(p.tab_active))
             .when(!active, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
             .child(match shell_tab_icon {
+                // an animated pack icon plays only with an element id (scoped to this tab's id)
+                Some(image) if image.frame_count() > 1 => img(image).size(px(14.)).flex_shrink_0().id("anim-icon").into_any_element(),
                 Some(image) => img(image).size(px(14.)).flex_shrink_0().into_any_element(),
                 None if windows_home_tab => crate::icons::windows_home_icon(px(14.)),
                 None => Icon::new(icon).size(px(14.)).flex_shrink_0().text_color(if active { p.accent } else { p.text_secondary }).into_any_element(),
@@ -5981,10 +6042,8 @@ impl Workspace {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |_this, _, _, cx| {
                             let dir = dir.clone();
-                            cx.background_spawn(async move {
-                                let _ = rf_win::shell::open_terminal(&dir);
-                            })
-                            .detach();
+                            // (inalterm when it is the terminal chosen, as the menu's row; a Discord report, 2026-12-19)
+                            crate::ctx_menu::open_terminal(dir);
                         })),
                 )
             })
@@ -6030,13 +6089,23 @@ impl Workspace {
                 let over = ev.bounds.contains(&ev.event.position);
                 this.drag_over_tab(i, over, window, cx);
             }))
-            .on_drag(drag, |d: &TabDrag, _, _, cx| {
+            // The dragged tab is drawn only by the floating popup (`TabDrag`'s own view is empty), so a column tab opens it as the strip's
+            // tabs do: without it nothing at all followed the pointer while a tab of the column was dragged.
+            .on_drag(drag, |d: &TabDrag, cursor_offset, window, cx| {
                 TAB_DRAGGED.store(d.ix as isize, std::sync::atomic::Ordering::Relaxed);
+                let dark = Palette::for_window(window).dark;
+                let owner_hwnd = crate::look::window::hwnd_of(window);
+                let owner_handle = window.window_handle();
+                let display_id = window.display(cx).map(|disp| disp.id());
+                show_tab_drag_popup(d.clone(), cursor_offset, owner_hwnd, owner_handle, display_id, dark, cx);
                 cx.new(|_| d.clone())
             })
             // a tab dragged onto another takes its place; in a column the line goes above the tab
             .drag_over::<TabDrag>(move |s, _, _, _| s.border_t_2().border_color(accent))
-            .on_drop(cx.listener(move |this, d: &TabDrag, window, cx| this.move_tab(d.ix, i, window, cx)))
+            .on_drop(cx.listener(move |this, d: &TabDrag, window, cx| {
+                hide_tab_drag_popup(cx);
+                this.move_tab(d.ix, i, window, cx)
+            }))
             .when_some(tab_dir, |d, dir| {
                 d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
                     .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
@@ -6298,6 +6367,10 @@ impl Workspace {
     /// The sidebar's folder menu at `at`; `classic`: Windows' own menu (extended verbs) instead of ours.
     fn sidebar_menu_at(&mut self, path: PathBuf, classic: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use crate::fluent_menu::{Item, Menu, MenuIcon, Sub};
+        // Settings › Context menu › "Always the classic Windows menu" holds here as in the file list: the sidebar's items and Home's
+        // cards (Quick access, drives) come through this menu and kept opening ours (Discord report, Windows 10 LTSC, 1.3.1). Every
+        // place here is a path, so there is no virtual entry that has to keep our menu.
+        let classic = classic || cx.global::<crate::settings::Settings>().menu.always_classic;
         if classic {
             // the classic Explorer menu, extended verbs included, with our terminal rows as in the file list's Shift menu; none
             // where no terminal can start. (Made here, on the interface's thread, as `show_native_menu` makes its rows.)
@@ -6395,12 +6468,18 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(p.display().to_string()))
             })),
         ]);
+        // Linux: a network place GVfs connected (the sidebar's Network section) is disconnected from here
+        #[cfg(target_os = "linux")]
+        if rf_win::gvfs::mount_label(&path).is_some() {
+            items.push(Item::action(t!("Disconnect"), MenuIcon::Lucide(L::Eject), with(|ws, p, w, cx| ws.disconnect_network_place(p, w, cx))));
+        }
         // (a folder pinned from inside an archive, a pinned FTP folder: no terminal can start there)
         if crate::ctx_menu::can_open_terminal(&path) {
-            items.extend([
-                Item::action(t!("Terminalde aç"), MenuIcon::Lucide(L::SquareTerminal), with(|_, p, _, _| crate::ctx_menu::open_terminal(p))),
-                Item::action(t!("Terminalde yönetici olarak aç"), MenuIcon::Lucide(L::ShieldCheck), with(|_, p, _, _| crate::ctx_menu::open_terminal_admin(p))),
-            ]);
+            items.push(Item::action(t!("Terminalde aç"), MenuIcon::Lucide(L::SquareTerminal), with(|_, p, _, _| crate::ctx_menu::open_terminal(p))));
+            // (Linux has no administrator terminal to open: see `ctx_menu::with_admin_terminal`)
+            if !cfg!(target_os = "linux") {
+                items.push(Item::action(t!("Terminalde yönetici olarak aç"), MenuIcon::Lucide(L::ShieldCheck), with(|_, p, _, _| crate::ctx_menu::open_terminal_admin(p))));
+            }
         }
         // a drive's disk usage, in a tab of its own (it was offered only on Home: a Discord report)
         if path.parent().is_none() && !rf_win::localized::is_network(&path) {
@@ -6443,6 +6522,20 @@ impl Workspace {
                 crate::properties_view::open(vec![p], ws.images.clone(), cx);
             }))
             .hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)),
+        ]);
+        // Windows' own property sheet (General, Sharing, Security, Location, Previous versions, Customize). A known folder (Downloads,
+        // Pictures, Music, Videos...) is opened by the shell's item for it, so its Location tab is there. Not for a server's folder or
+        // the inside of an archive: Windows has nothing to show for them. Not on Linux, which has no such sheet.
+        if !cfg!(target_os = "linux") && !rf_win::ftp::is_remote(&path) && crate::archive_view::split_inside(&path).is_none() {
+            items.push(Item::action(t!("Windows özellikleri…"), MenuIcon::Lucide(L::ExternalLink), with(|_, p, _, _| {
+                std::thread::spawn(move || {
+                    if let Err(e) = rf_win::shell::properties(&p) {
+                        log::warn!("Windows properties of {}: {e:#}", p.display());
+                    }
+                });
+            })));
+        }
+        items.extend([
             Item::Separator,
             Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: MenuIcon::Lucide(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None },
         ]);
@@ -6498,17 +6591,18 @@ impl Workspace {
                     });
                 }
             };
-            vec![
+            let mut quick = vec![
                 Quick::new(L::Scissors, t!("Kes  (Ctrl+X)"), !root, clip(rf_win::fileops::Transfer::Move)),
                 Quick::new(L::Copy, t!("Kopyala  (Ctrl+C)"), true, clip(rf_win::fileops::Transfer::Copy)),
                 Quick::new(L::ClipboardPaste, t!("Yapıştır  (Ctrl+V)"), rf_win::clipboard::can_paste(), with(|ws, p, w, cx| {
                     ws.active_tab().clone().update(cx, |v, cx| v.paste_to(p, w, cx))
                 })),
                 Quick::new(L::TextCursorInput, t!("Yeniden adlandır  (F2)"), !root, with(|ws, p, w, cx| ws.rename_place(p, w, cx))),
+                // (not a drive's root: Windows' share sheet takes files and folders, and a drive failed with an error, issue 4320)
                 Quick::new(
                     L::Share2,
                     t!("Paylaş"),
-                    true,
+                    !root,
                     with(|_, p, w, cx| {
                         crate::share::open(crate::look::window::hwnd_of(w), vec![p], cx);
                     }),
@@ -6524,7 +6618,12 @@ impl Workspace {
                         crate::properties_view::open(vec![p], ws.images.clone(), cx)
                     }),
                 ),
-            ]
+            ];
+            // (Share is Windows' share sheet: Linux has none, and the button did nothing there)
+            if cfg!(target_os = "linux") {
+                quick.retain(|q| q.icon != L::Share2);
+            }
+            quick
         };
         // Explorer's access keys, as the file list's menu has them (issue 1456: R for Properties did nothing on a drive)
         crate::ctx_menu::own_access_keys(&mut items);
@@ -6899,8 +6998,8 @@ impl Workspace {
         let has_settings_button = cx.global::<crate::settings::Settings>().toolbar_extra.iter().any(|k| k == "settings");
         let chrome = toolbar_chrome(available_width, explorer_look, has_settings_button);
         let tab = self.active_tab().read(cx);
-        let can_back = tab.history.can_back();
-        let can_fwd = tab.history.can_forward();
+        let can_back = tab.can_back(cx);
+        let can_fwd = tab.can_forward(cx);
         let loc = tab.location().clone();
         let can_up = loc.parent().is_some();
         // The Omnibar shows the search box only while it is being typed in; afterwards the path
@@ -7336,7 +7435,8 @@ impl Workspace {
                 "rename" => on("rename").then(|| {
                     cmd("cb-rename", L::TextCursorInput, "Yeniden adlandır  (F2)", renamable_sel, look("rename"), cx, |this, w, cx| this.with_tab(cx, |v, cx| v.rename_selection(w, cx))).into_any_element()
                 }),
-                "share" => on("share").then(|| cmd("cb-share", L::Share2, "Paylaş", writable_sel, look("share"), cx, |this, w, cx| this.with_tab(cx, |v, cx| v.share(w, cx))).into_any_element()),
+                // (Windows' share sheet: Linux has none, and the button did nothing there)
+                "share" => (on("share") && !cfg!(target_os = "linux")).then(|| cmd("cb-share", L::Share2, "Paylaş", writable_sel, look("share"), cx, |this, w, cx| this.with_tab(cx, |v, cx| v.share(w, cx))).into_any_element()),
                 // the devices nearby in one click, as the right-click menu's "Ferry ile gönder" (off unless asked for)
                 "ferry" => extra("ferry").then(|| drop("cb-ferry", L::Send, None, "Ferry ile gönder", ferry_sel, look("ferry"), cx, |_, _| crate::ctx_menu::BarMenu::Ferry).into_any_element()),
                 "delete" => on("delete").then(|| {
@@ -8007,7 +8107,9 @@ impl Workspace {
                 }
                 Err(e) => {
                     log::warn!("sidebar: {letter}: force stop failed: {e}");
-                    crate::prompt::notice(crate::i18n::t("Güvenle çıkar"), e, window, cx);
+                    if !e.is_empty() {
+                        crate::prompt::notice(crate::i18n::t("Güvenle çıkar"), e, window, cx);
+                    }
                 }
             });
         })
@@ -8035,7 +8137,9 @@ impl Workspace {
                     }
                     Err(e) => {
                         log::warn!("sidebar: {letter}: reconnect failed: {e}");
+                        if !e.is_empty() {
                         crate::prompt::notice(crate::i18n::t("Bağlantı kesildi"), e, window, cx);
+                    }
                     }
                 }
             });
@@ -8058,6 +8162,24 @@ impl Workspace {
         theme_names: &'static [&'static str],
     ) -> impl IntoElement + use<> {
         self.sidebar_item_with_shell_icon(id, icon, icon_color, label, target, active, pin_indicator, extra, p, cx, theme_names, None)
+    }
+
+    /// A tab's folder in the chosen freedesktop pack, looked up as a sidebar row's is; `None` keeps the tab's usual picture
+    /// (no pack, no picture in it, or a drive's root, which would otherwise get the plain folder).
+    fn tab_pack_icon(&self, dir: Option<&Path>, cx: &mut Context<Self>) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        if !matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop) {
+            return None;
+        }
+        let path = dir.filter(|p| p.parent().is_some() && should_probe_sidebar_path(p))?;
+        let parent = path.parent().unwrap_or_else(|| Path::new(""));
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let e = rf_core::Entry::new(&name, rf_core::EntryKind::Dir, 0, 0, 0, 0x10 | 0x1);
+        let mut names = crate::icon_theme::special_folder_names(path).to_vec();
+        names.extend_from_slice(crate::icon_theme::FOLDER_NAMES);
+        match self.images.update(cx, |c, cx| c.themed_or_native_picture(parent, &e, &names, crate::image_cache::ICON_PX, true, cx)) {
+            crate::image_cache::PackPicture::Ready(im) => Some(im),
+            _ => None,
+        }
     }
 
     /// [`sidebar_item`](Self::sidebar_item) whose picture in the Windows look is the one of `shell_icon` (a name the shell takes)
@@ -8262,6 +8384,8 @@ impl Workspace {
                     .relative()
                     .flex_shrink_0()
                     .child(match themed {
+                        // an animated pack icon plays only with an element id (scoped to this row's id)
+                        Some(picture) if picture.frame_count() > 1 => img(picture).size(px(icon_px)).object_fit(ObjectFit::Contain).flex_shrink_0().id("anim-icon").into_any_element(),
                         Some(picture) => img(picture).size(px(icon_px)).object_fit(ObjectFit::Contain).flex_shrink_0().into_any_element(),
                         None => match shell_icon {
                             Some(image) => img(image).size(px(icon_px)).into_any_element(),
@@ -10149,6 +10273,15 @@ pub fn edit_in_text_editor(paths: Vec<PathBuf>, editor: String) {
         if files.is_empty() {
             return;
         }
+        // (Linux has no Notepad: the desktop's program for plain text; before, F4 started notepad.exe there and nothing opened, and
+        // a "notepad.exe" picked then from Settings' old button counts as no choice)
+        #[cfg(target_os = "linux")]
+        if editor.is_empty() || Path::new(&editor).file_name().is_some_and(|n| n.eq_ignore_ascii_case("notepad.exe")) {
+            if let Err(e) = rf_win::openwith::open_in_text_editor(&files) {
+                log::warn!("edit in text editor: {e:#}");
+            }
+            return;
+        }
         let notepad = editor.is_empty() || Path::new(&editor).file_name().is_some_and(|n| n.eq_ignore_ascii_case("notepad.exe"));
         let program = if editor.is_empty() { "notepad.exe".to_string() } else { editor };
         let runs: Vec<Vec<PathBuf>> = if notepad { files.into_iter().take(20).map(|f| vec![f]).collect() } else { vec![files] };
@@ -10908,7 +11041,7 @@ impl Render for Workspace {
         }
         crate::image_cache::set_ui_scale(window.scale_factor());
         // the text size (Settings > Appearance, issue 89): the window's base size, which the texts are given in
-        let rem = crate::settings::rem_for(cx.global::<crate::settings::Settings>().text_percent);
+        let rem = crate::settings::text_rem();
         if f32::from(window.rem_size()) != rem {
             window.set_rem_size(px(rem));
         }
@@ -11779,6 +11912,8 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| this.close_other_tabs(window, cx)))
             .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| this.close_all_tabs(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTabsToRight, window, cx| this.close_tabs_to_side(this.active, true, window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTabsToLeft, window, cx| this.close_tabs_to_side(this.active, false, window, cx)))
             .on_action(cx.listener(|this, _: &SplitPaneSideBySide, window, cx| this.split_pane(true, window, cx)))
             .on_action(cx.listener(|this, _: &SplitPaneStacked, window, cx| this.split_pane(false, window, cx)))
             .on_action(cx.listener(|this, _: &CloseActivePane, window, cx| this.close_active_pane(window, cx)))
@@ -12521,11 +12656,11 @@ mod launch_tests {
             parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\?\usb#vid_04e8&pid_6860#r58n#{6ac27878-a6fa-4155-ba85-f98f491d4f33}".into(),
             name: "Galaxy S24".into(),
         };
-        for loc in [Location::Path(PathBuf::from(r"C:\Kullanıcılar\Özer")), Location::RecycleBin, Location::Downloads, phone] {
+        for loc in [Location::Path(PathBuf::from(r"C:\Kullanıcılar\Özer")), Location::RecycleBin, Location::Downloads, Location::Settings, phone] {
             assert_eq!(parse_launch(&super::session_text(&loc)).0, loc);
         }
         // places a session can't keep come back as Home
-        assert_eq!(super::session_text(&Location::Settings), "");
+        assert_eq!(super::session_text(&Location::Tag(3)), "");
     }
 
     #[test]
@@ -12541,6 +12676,9 @@ mod launch_tests {
         prefs.new_tab_opens = NewTabOpens::Folder;
         prefs.new_tab_folder = dir.to_string_lossy().into_owned();
         assert_eq!(startup_folder(&prefs), Some(dir.clone()));
+        assert_eq!(super::forwarded_launch(WIN_E_ARG, &prefs), (Location::Path(dir.clone()), None));
+        assert_eq!(super::win_e_folder(WIN_E_PLACE, &prefs), None);
+        assert_eq!(super::win_e_folder(r"C:\Docs", &prefs), None);
 
         let home_clsid = "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}";
         assert_eq!(launch_window_start("", false, Location::Home, &prefs), WindowStart::Default);
@@ -12560,13 +12698,16 @@ mod launch_tests {
 
         prefs.new_tab_folder = r"\\nonexistent-server\share".into();
         assert_eq!(startup_folder(&prefs), None);
+        assert_eq!(super::win_e_folder(WIN_E_ARG, &prefs), None);
 
         prefs.new_tab_folder = dir.join("does-not-exist").to_string_lossy().into_owned();
         assert_eq!(startup_folder(&prefs), None);
+        assert_eq!(super::win_e_folder(WIN_E_ARG, &prefs), None);
 
         prefs.new_tab_folder = dir.to_string_lossy().into_owned();
         prefs.startup = StartupPref::Continue;
         assert_eq!(startup_folder(&prefs), None);
+        assert_eq!(super::win_e_folder(WIN_E_ARG, &prefs), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -13300,6 +13441,20 @@ mod picker_single_pane_tests {
     }
 
     #[test]
+    fn a_restored_tab_of_the_place_win_e_asks_for_is_not_added_again() {
+        use super::same_place;
+        let this_pc = Location::this_pc();
+        let folder = Location::Path(PathBuf::from("C:/Users"));
+        assert!(same_place(&Location::Home, &Location::Home, false));
+        assert!(same_place(&this_pc, &this_pc, false));
+        assert!(!same_place(&this_pc, &Location::Home, false), "two places while This PC stays This PC");
+        assert!(same_place(&this_pc, &Location::Home, true), "This PC opens Home: the restored Home tab is the one");
+        assert!(same_place(&Location::Home, &this_pc, true));
+        assert!(!same_place(&folder, &Location::Home, true));
+        assert!(!same_place(&folder, &this_pc, true));
+    }
+
+    #[test]
     fn should_reuse_tab_respects_setting_and_keeps_one_tab_pages() {
         let folder = Location::Path(PathBuf::from(r"C:\Users"));
         assert!(!super::should_reuse_tab(&folder, false));
@@ -13324,6 +13479,26 @@ mod launch_reuse_tests {
         }
         for m in [r"C:\Users", "shell:RecycleBinFolder", "--quick-search", "\u{1}select:C:/a.txt"] {
             assert!(!names_no_folder(m), "{m:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod this_pc_start_tests {
+    use super::{WIN_E_PLACE, names_no_folder_for};
+
+    #[test]
+    fn a_request_for_this_pc_names_no_folder_when_this_pc_opens_home() {
+        let this_pc = [WIN_E_PLACE, "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"];
+        for m in this_pc {
+            assert!(names_no_folder_for(m, true), "{m:?}: This PC is Home, the open window shows it");
+            assert!(!names_no_folder_for(m, false), "{m:?}: This PC stays a place of its own: a tab, as before");
+        }
+        for m in ["", "--win-e", "shell:Home"] {
+            assert_eq!(names_no_folder_for(m, true), names_no_folder_for(m, false), "{m:?}");
+        }
+        for m in ["C:/Users", "shell:RecycleBinFolder", "--quick-search"] {
+            assert!(!names_no_folder_for(m, true), "{m:?}");
         }
     }
 }

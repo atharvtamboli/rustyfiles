@@ -60,10 +60,8 @@ pub fn startup() {
     let pending = dismissed.as_ref().and_then(|_| manager()).and_then(|um| um.get_update_pending_restart()).map(|asset| asset.Version);
     VelopackApp::build()
         .set_auto_apply_on_startup(applies_update_at_start(first.as_deref(), rf_win::package::is_packaged(), pending.as_deref(), dismissed.as_deref()))
-        .on_after_install_fast_callback(|_| {
-            after_install_or_update();
-            dialogs_on_by_default();
-        })
+        // (an install registers nothing new by itself: what a new install may take over is asked in its first window, `ask_first_start`)
+        .on_after_install_fast_callback(|_| after_install_or_update())
         .on_after_update_fast_callback(|_| {
             after_install_or_update();
             remember_dialogs_turned_off();
@@ -94,26 +92,15 @@ fn after_install_or_update() {
     }
 }
 
-/// A fresh install turns on rustyfiles' Open/Save dialogs (per user, no admin rights; Settings →
-/// Advanced turns them off). Updates don't, so someone who turned them off keeps them off.
-///
-/// Running Setup again over an installed copy is an update done by hand, and it comes here as an install (issue 3007: the switch
-/// came back on with every such update). What keeps it off is the mark of a switch turned off by hand (`crate::set_file_dialogs`),
-/// not the presence of old settings: an uninstall takes the registration away and leaves no mark, so installing again turns the
-/// dialogs on as a first install does, and so does an install after the portable copy.
-fn dialogs_on_by_default() {
-    if turns_dialogs_on(rf_win::dialog_reg::is_enabled(rf_win::dialog_reg::CLASSES), crate::file_dialogs_turned_off_by_hand()) {
-        let _ = crate::dialog_registration(crate::DialogReg::Enable);
-    }
-}
-
-/// Whether an install turns the Open/Save dialogs on: when they are off and it was not the user who turned them off.
-fn turns_dialogs_on(already_on: bool, turned_off_by_hand: bool) -> bool {
+/// Whether the first start's question has rustyfiles' Open/Save dialogs ticked: when they are off and it was not the user who
+/// turned them off (the mark of `crate::set_file_dialogs`, issue 3007). Until 1.3.0 an install turned them on by itself in these
+/// cases; see [`ask_first_start`] for why it asks now.
+fn ticks_dialogs(already_on: bool, turned_off_by_hand: bool) -> bool {
     !already_on && !turned_off_by_hand
 }
 
-/// An update of an installed copy that finds the dialogs off: the install had turned them on, so the user turned them off, in a
-/// version that left no mark of that yet. The mark is written now, for the next Setup run by hand (issue 3007).
+/// An update of an installed copy that finds the dialogs off: the user turned them off (or did not take them at the first start's
+/// question), perhaps in a version that left no mark of that yet. The mark is written now (issue 3007).
 fn remember_dialogs_turned_off() {
     if !rf_win::dialog_reg::is_enabled(rf_win::dialog_reg::CLASSES) {
         crate::mark_file_dialogs_off(true);
@@ -168,6 +155,10 @@ pub enum State {
     Available(String),
     /// Version and percent downloaded.
     Downloading(String, u8),
+    /// The delta packages have arrived and the full package is being built from them: no percent
+    /// of its own, and it can take a minute (issue 3319: the card said "Downloading · 70%" for
+    /// that whole time, so the update looked stuck).
+    Preparing(String),
     /// Downloaded: applied on restart (or at the next start anyway).
     Ready(String),
     Failed(String),
@@ -264,7 +255,7 @@ pub fn ready_since() -> Option<std::time::Instant> {
 
 /// A check or download is running (the About page redraws while this is true).
 pub fn busy() -> bool {
-    matches!(state(), State::Checking | State::Downloading(..))
+    matches!(state(), State::Checking | State::Downloading(..) | State::Preparing(_))
 }
 
 /// `RUSTYFILES_FAKE_UPDATE=1` (test copies): check, download 0→100 % and "ready" without a network,
@@ -286,6 +277,8 @@ fn fake_download() {
         set(State::Downloading("9.9.9".into(), pct));
         sleep(Duration::from_millis(120));
     }
+    set(State::Preparing("9.9.9".into()));
+    sleep(Duration::from_millis(1500));
     // (`RUSTYFILES_FAKE_UPDATE=important`: the look of an important one)
     if std::env::var("RUSTYFILES_FAKE_UPDATE").is_ok_and(|v| v.trim() == "important") {
         *IMPORTANT.lock().unwrap_or_else(|p| p.into_inner()) = Some("9.9.9".into());
@@ -538,6 +531,16 @@ pub fn download_available() {
     }
 }
 
+/// What one progress value from Velopack means for the card: a percent while bytes arrive, and
+/// the preparing state while the delta packages are patched into the full one (issue 3319). Pure.
+fn progress_state(version: &str, pct: i16) -> State {
+    if pct == velopack::PROGRESS_PREPARING {
+        State::Preparing(version.to_string())
+    } else {
+        State::Downloading(version.to_string(), pct.clamp(0, 100) as u8)
+    }
+}
+
 /// Downloads `info` and makes it the update applied at the next start.
 fn fetch(um: &UpdateManager, info: UpdateInfo) {
     let v = info.TargetFullRelease.Version.clone();
@@ -547,7 +550,7 @@ fn fetch(um: &UpdateManager, info: UpdateInfo) {
     let pv = v.clone();
     let progress = std::thread::spawn(move || {
         for pct in rx {
-            set(State::Downloading(pv.clone(), pct.clamp(0, 100) as u8));
+            set(progress_state(&pv, pct));
         }
     });
     let result = um.download_updates(&info, Some(tx));
@@ -555,8 +558,11 @@ fn fetch(um: &UpdateManager, info: UpdateInfo) {
     match result {
         Ok(()) => {
             *PENDING.lock().unwrap() = Some(info);
+            // Ready first: the importance lookup is a network call of its own, and while it ran
+            // the card still said the update was downloading (issue 3319). The callers redraw
+            // once more when this returns, so an important update still gets its louder card.
+            set(State::Ready(v.clone()));
             learn_importance(&v);
-            set(State::Ready(v));
         }
         Err(e) => set(State::Failed(e.to_string())),
     }
@@ -674,12 +680,29 @@ const DAY_MS: i64 = 24 * 3600 * 1000;
 /// The "buy me a coffee" strip: after two weeks and 40 starts, then again some weeks after each
 /// answer, until turned off. Never on the same day as the star strip.
 pub fn donate_due(s: &crate::settings::Settings) -> bool {
-    let now = chrono::Utc::now().timestamp_millis();
-    if s.donate_never || star_due(s) || s.first_start_ms == 0 || s.starts < 40 {
+    donate_due_at(s, chrono::Utc::now().timestamp_millis())
+}
+
+fn donate_due_at(s: &crate::settings::Settings, now: i64) -> bool {
+    if s.donate_never || star_due(s) || s.first_start_ms == 0 {
         return false;
+    }
+    if s.starts < 40 {
+        return stuck_count_due(s, now);
     }
     let first = s.first_start_ms + 14 * DAY_MS;
     now >= first.max(s.donate_next_ms)
+}
+
+/// An install from before this had a count of starts that stood still while it ran in the background (`count_window_from_none`
+/// has the reason): 2026-12-20, about when that was fixed.
+const COUNT_FIXED_MS: i64 = 1_797_724_800_000;
+
+/// The coffee strip for an install whose count stood still: it runs in the background, is two weeks old, was never shown the strip
+/// and could not reach the 40 starts. It gets the strip once without them (the user, 2026-12-19); after its answer the usual rule
+/// holds, with a count that moves again. An install made after the fix is not one of these.
+fn stuck_count_due(s: &crate::settings::Settings, now: i64) -> bool {
+    s.donate_seen == 0 && s.run_in_background && s.first_start_ms < COUNT_FIXED_MS && now >= s.first_start_ms + 14 * DAY_MS
 }
 
 /// How long the strip stays away after an answer: longer after a coffee than after "later".
@@ -689,12 +712,13 @@ pub fn donate_answered(s: &mut crate::settings::Settings, donated: bool) {
     s.donate_seen = s.donate_seen.saturating_add(1);
 }
 
-/// Counted at each start of the app (not for test copies or a dialog-only start). The very first start of a new install also
-/// makes rustyfiles the file manager (`first_start_defaults`).
+/// Counted at each start of the app that opens a window (not for test copies or a dialog-only start). The very first start of a
+/// new install also asks whether folders open in rustyfiles (`ask_first_start`).
 pub fn count_start(cx: &mut gpui_kit::App) {
     if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some() {
         return;
     }
+    START_COUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
     let now = chrono::Utc::now().timestamp_millis();
     let first = cx.global::<crate::settings::Settings>().first_start_ms == 0;
     crate::settings::update(cx, |s| {
@@ -704,49 +728,109 @@ pub fn count_start(cx: &mut gpui_kit::App) {
         s.starts = s.starts.saturating_add(1);
     });
     if first {
-        first_start_defaults(cx);
+        FIRST_START_ASK.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
-/// Whether the first start takes over folders: not for a portable copy (it leaves the registry alone), not when another file
-/// manager already opens folders for this user (taking that over would be a surprise; Quick setup offers it instead), and not for
-/// the Microsoft Store edition (its policy 10.2.8: Windows settings change only with the user's consent, so there the user turns it
-/// on in Settings or Quick setup).
-fn takes_over_at_first_start(portable: bool, other_handler: bool, packaged: bool) -> bool {
+/// The window of a start that [`count_start`] counted is about to open: its opening is not counted a second time.
+static START_COUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a main window that opens while none is open is one more start. Pure.
+fn window_counts_as_a_start(test_copy: bool, start_just_counted: bool) -> bool {
+    !test_copy && !start_just_counted
+}
+
+/// A main window opens while none was open: one more start, for a copy that waits in the notification area or started at sign-in
+/// with no window. There a window opens with no new process, so `starts` stood still, and the star and coffee strips, which wait
+/// for 30 and 40 starts ([`star_due`], [`donate_due`]), never came. That is nearly everyone since running in the background became
+/// the default (1.2.2): the strips were seen by far fewer people from then on. A window opening beside an open one is not a start,
+/// as a second tab never was.
+pub fn count_window_from_none(cx: &mut gpui_kit::App) {
+    let test_copy = std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some();
+    if !window_counts_as_a_start(test_copy, START_COUNTED.swap(false, std::sync::atomic::Ordering::Relaxed)) {
+        return;
+    }
+    crate::settings::update(cx, |s| s.starts = s.starts.saturating_add(1));
+}
+
+/// Whether the first start asks to take over folders: not for a portable copy (it leaves the registry alone), not when another
+/// file manager already opens folders for this user (taking that over would be a surprise; Quick setup offers it instead), and not
+/// for the Microsoft Store edition (there the user turns it on in Settings or Quick setup).
+fn asks_at_first_start(portable: bool, other_handler: bool, packaged: bool) -> bool {
     !portable && !other_handler && !packaged
 }
 
-/// A new install opens folders in rustyfiles from the start (the user, 2026-12-07: "otherwise why would they download it"):
-/// the default file manager (Win+E, folders on the desktop, other programs' "Show in folder") and the catch of the Explorer windows
-/// other programs open, which closes the gap the registration leaves. Existing installs keep what they chose; Quick setup on Home
-/// offers it. Both are undone by their switches in Settings and by uninstalling.
-fn first_start_defaults(cx: &mut gpui_kit::App) {
+/// Set by the first start of a new install ([`count_start`]) and taken when its first window is up ([`ask_first_start`]).
+static FIRST_START_ASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A new install asks once, in its first window, whether folders open in rustyfiles: the default file manager (Win+E, folders on
+/// the desktop, the Recycle Bin, other programs' "Show in folder"), the catch of the Explorer windows other programs open, and, as
+/// a tick in the question, rustyfiles in other programs' Open / Save dialogs. "Not now" leaves all of it to Quick setup on Home
+/// and to Settings. Existing installs are not asked and keep what they have.
+///
+/// Up to 1.3.0 both were done with no question: the default file manager at the first start (the user, 2026-12-07: "otherwise why
+/// would they download it") and the dialogs in the install hook (0.3.2). They are writes to the shell's and COM's classes in the
+/// user's registry, and an unsigned installer making them with nobody clicking anything is what a trojan does: the sandboxes on
+/// VirusTotal matched the 1.3.0 Setup with "Registry Persistence Mechanisms in Recycle Bin" and "Bypass UAC Using DelegateExecute",
+/// and Microsoft Defender's cloud named it Trojan:Win32/Malgent and removed it from people's downloads (issues 3698, 3746, 2422).
+/// The same registrations after a Yes in a window are the user's choice, and an automated run never gets there.
+pub fn ask_first_start(cx: &mut gpui_kit::App) {
+    if !FIRST_START_ASK.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let portable = rf_win::portable::data_dir().is_some();
-    cx.spawn(async move |cx| {
-        let taken = cx
-            .background_executor()
-            .spawn(async move {
-                let classes = rf_win::default_fm::CLASSES;
-                let other = rf_win::default_fm::other_folder_handler(classes).is_some_and(|o| o.program_exists);
-                if !takes_over_at_first_start(portable, other, rf_win::package::is_packaged()) {
-                    return false;
-                }
-                let Ok(exe) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) else { return false };
-                if let Err(e) = rf_win::default_fm::enable(&exe.display().to_string(), classes) {
-                    log::warn!("first start: default file manager: {e:#}");
-                    return false;
-                }
-                let on = rf_win::default_fm::is_enabled(classes);
-                crate::DEFAULT_FM.store(on, std::sync::atomic::Ordering::Relaxed);
-                on
-            })
-            .await;
-        if taken {
-            log::warn!("first start: rustyfiles is the file manager");
-            let _ = cx.update(|cx| crate::settings::update(cx, |s| s.catch_explorer_windows = true));
+    let asks = cx.background_executor().spawn(async move {
+        // let the window settle first, as the question about an interrupted copy does
+        std::thread::sleep(Duration::from_millis(700));
+        let classes = rf_win::default_fm::CLASSES;
+        let other = rf_win::default_fm::other_folder_handler(classes).is_some_and(|o| o.program_exists);
+        if !asks_at_first_start(portable, other, rf_win::package::is_packaged()) || rf_win::default_fm::is_enabled(classes) {
+            return None;
         }
+        Some(ticks_dialogs(rf_win::dialog_reg::is_enabled(rf_win::dialog_reg::CLASSES), crate::file_dialogs_turned_off_by_hand()))
+    });
+    cx.spawn(async move |cx| {
+        let Some(dialogs) = asks.await else { return };
+        let _ = cx.update(|cx| {
+            let Some(w) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
+            let _ = w.update(cx, |_, window, cx| first_start_question(dialogs, window, cx));
+        });
     })
     .detach();
+}
+
+
+/// The first question's text. While Smart App Control is on it ends with a line about the Open / Save dialogs: it blocks their
+/// unsigned DLL inside browsers (issue 4165). The tick is left as it is; the user decides.
+fn first_start_message() -> String {
+    let base = crate::t!("Evet derseniz rustyfiles varsayılan dosya yöneticiniz olur: masaüstündeki klasörler, Win+E, Geri Dönüşüm Kutusu ve başka programların \"Klasörde göster\" komutu rustyfiles'ta açılır. İstediğiniz zaman Ayarlar'dan ya da Ana Sayfa'daki Hızlı kurulum'dan değiştirebilirsiniz.").to_string();
+    if rf_win::smart_app_control::is_on() {
+        format!("{base}\n\n{}", crate::t!("Akıllı Uygulama Denetimi açık: \"Aç / Kaydet pencerelerinde rustyfiles\" işaretliyken tarayıcılarda indirmeler engellenebilir (rustyfiles imzalanana kadar)."))
+    } else {
+        base
+    }
+}
+fn first_start_question(dialogs: bool, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    use crate::prompt::{Button, Check, Kind};
+    let tick = std::rc::Rc::new(std::cell::Cell::new(dialogs));
+    let picked = tick.clone();
+    let yes = Button::new(crate::t!("Evet"), Kind::Primary, move |_, _, cx| {
+        log::warn!("first start: the user chose rustyfiles as the file manager (Open / Save dialogs: {})", picked.get());
+        crate::suggest::open_folders_in_rustyfiles(picked.get(), cx);
+        Ok(())
+    });
+    let later = Button::new(crate::t!("Şimdi değil"), Kind::Normal, |_, _, _| Ok(()));
+    let check = Check { label: crate::t!("Aç / Kaydet pencerelerinde rustyfiles").into(), note: "".into(), on: tick };
+    crate::prompt::show_with_checks(
+        crate::t!("Klasörler rustyfiles'ta açılsın mı?"),
+        Some(first_start_message()),
+        Vec::new(),
+        vec![check],
+        vec![yes, later],
+        None,
+        window,
+        cx,
+    );
 }
 
 #[cfg(test)]
@@ -765,14 +849,29 @@ mod tests {
         }
     }
 
-    use super::{DAY_MS, RATE_LIMIT_WAIT, build_stamp, donate_answered, donate_due, is_beta, is_rate_limit, rate_limit_left, star_due, takes_betas, takes_over_at_first_start, turns_dialogs_on, within};
+    use super::{DAY_MS, RATE_LIMIT_WAIT, State, progress_state, build_stamp, donate_answered, donate_due, is_beta, is_rate_limit, rate_limit_left, star_due, takes_betas, asks_at_first_start, ticks_dialogs, window_counts_as_a_start, within};
 
     #[test]
-    fn an_install_turns_the_open_save_dialogs_on_unless_the_user_turned_them_off() {
-        assert!(turns_dialogs_on(false, false), "a first install, and an install after an uninstall or after the portable copy");
-        assert!(!turns_dialogs_on(false, true), "Setup run again by someone who turned them off (issue 3007)");
-        assert!(!turns_dialogs_on(true, false));
-        assert!(!turns_dialogs_on(true, true));
+    fn the_first_question_ticks_the_open_save_dialogs_unless_the_user_turned_them_off() {
+        assert!(ticks_dialogs(false, false), "a first install");
+        assert!(!ticks_dialogs(false, true), "someone who turned them off (issue 3007)");
+        assert!(!ticks_dialogs(true, false));
+        assert!(!ticks_dialogs(true, true));
+    }
+
+    /// Nothing registers rustyfiles in the shell's or COM's classes without a click: not the install hook and not the first start
+    /// (issue 3698: done silently by an unsigned installer, that is what antivirus programs call a trojan).
+    #[test]
+    fn an_install_and_a_first_start_register_nothing_by_themselves() {
+        let src = include_str!("installer.rs");
+        let part = |from: &str, to: &str| {
+            let a = src.find(from).unwrap_or_else(|| panic!("{from}"));
+            &src[a..a + src[a..].find(to).unwrap_or_else(|| panic!("{to}"))]
+        };
+        let hooks = part("pub fn startup()", "fn after_install_or_update()");
+        assert!(!hooks.contains("DialogReg::Enable") && !hooks.contains("default_fm::enable"), "the install hook");
+        let first = part("pub fn count_start(", "fn first_start_question(");
+        assert!(!first.contains("default_fm::enable") && !first.contains("set_file_dialogs") && !first.contains("DialogReg::Enable"), "the first start");
     }
 
     #[test]
@@ -781,13 +880,47 @@ mod tests {
         assert_eq!(build_stamp(&when), "2026.10.26 07:33");
     }
 
-    /// A new install takes over folders, unless it is a portable copy or another file manager opens them already.
+    /// An install whose count of starts stood still in the background gets the coffee strip once without the 40 starts.
     #[test]
-    fn the_first_start_takes_over_folders_only_when_nothing_else_does() {
-        assert!(takes_over_at_first_start(false, false, false));
-        assert!(!takes_over_at_first_start(true, false, false), "a portable copy leaves the registry alone");
-        assert!(!takes_over_at_first_start(false, true, false), "another file manager is kept");
-        assert!(!takes_over_at_first_start(false, false, true), "the Store edition asks first");
+    fn an_install_with_a_stuck_count_gets_the_coffee_strip_once() {
+        let fixed = super::COUNT_FIXED_MS;
+        let mut s = crate::settings::Settings::default();
+        s.star_asked = true;
+        s.run_in_background = true;
+        s.starts = 3;
+        s.first_start_ms = fixed - 20 * DAY_MS;
+        assert!(super::donate_due_at(&s, fixed), "two weeks old, in the background, never shown");
+        assert!(!super::donate_due_at(&s, s.first_start_ms + 13 * DAY_MS), "not two weeks yet");
+        // answered: the usual rule from here (40 starts, and the wait after the answer)
+        s.donate_seen = 1;
+        assert!(!super::donate_due_at(&s, fixed));
+        s.donate_seen = 0;
+        s.run_in_background = false;
+        assert!(!super::donate_due_at(&s, fixed), "its count always moved");
+        s.run_in_background = true;
+        s.first_start_ms = fixed + DAY_MS;
+        assert!(!super::donate_due_at(&s, fixed + 30 * DAY_MS), "installed after the fix: counts as everyone");
+        s.first_start_ms = fixed - 20 * DAY_MS;
+        s.donate_never = true;
+        assert!(!super::donate_due_at(&s, fixed));
+    }
+
+    /// A window that comes up from nothing is a start for the strips' count, except the window of a start already counted and
+    /// anything in a test copy.
+    #[test]
+    fn a_window_from_nothing_is_one_more_start() {
+        assert!(window_counts_as_a_start(false, false), "the tray copy shows its window again");
+        assert!(!window_counts_as_a_start(false, true), "the window of the start count_start counted");
+        assert!(!window_counts_as_a_start(true, false), "a test copy counts nothing");
+    }
+
+    /// A new install asks to take over folders, unless it is a portable copy or another file manager opens them already.
+    #[test]
+    fn the_first_start_asks_about_folders_only_when_nothing_else_opens_them() {
+        assert!(asks_at_first_start(false, false, false));
+        assert!(!asks_at_first_start(true, false, false), "a portable copy leaves the registry alone");
+        assert!(!asks_at_first_start(false, true, false), "another file manager is kept");
+        assert!(!asks_at_first_start(false, false, true), "the Store edition: Settings or Quick setup");
     }
     use std::time::Duration;
 
@@ -803,6 +936,16 @@ mod tests {
         let body = agent.get("https://api.github.com/repos/gelenmedya/rustyfiles/releases?per_page=1").call().unwrap().body_mut().read_to_string().unwrap();
         println!("{} bytes", body.len());
         assert!(body.contains("releases.win.json"));
+    }
+
+    /// The patch step after a delta download has no percent: the card says the update is being
+    /// prepared instead of standing at the last download percent (issue 3319).
+    #[test]
+    fn the_patch_step_is_preparing_and_not_a_stuck_percent() {
+        assert_eq!(progress_state("1.3.0", velopack::PROGRESS_PREPARING), State::Preparing("1.3.0".into()));
+        assert_eq!(progress_state("1.3.0", 70), State::Downloading("1.3.0".into(), 70));
+        assert_eq!(progress_state("1.3.0", 100), State::Downloading("1.3.0".into(), 100));
+        assert_eq!(progress_state("1.3.0", 140), State::Downloading("1.3.0".into(), 100));
     }
 
     #[test]
@@ -855,6 +998,8 @@ mod tests {
     fn coffee_strip_now_and_then() {
         let now = chrono::Utc::now().timestamp_millis();
         let mut s = crate::settings::Settings::default();
+        // (a copy that does not run in the background: its count of starts always moved)
+        s.run_in_background = false;
         s.star_asked = true;
         s.first_start_ms = now - 15 * DAY_MS;
         s.starts = 39;

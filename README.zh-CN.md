@@ -54,7 +54,7 @@
 
 > [!WARNING]
 > **Microsoft Defender 和部分其他杀毒软件可能会把下载的文件识别为木马（例如 "Trojan:Win32/Wacatac.B!ml"）。这是误报。**
-> 这是基于机器学习的判断，针对的是安装程序（Velopack）放在应用旁边的小型启动器。自 1.1.6 起，这个启动器就是我们自己的，由本仓库构建（`crates/rf-launcher`），位于安装程序、便携版 zip 和每个已更新的副本中。我们仍在等待 SignPath Foundation 的代码签名证书，以便为每个版本签名。相关文件已提交给 Microsoft。详情和进展见 [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200)。
+> 这是基于机器学习的判断，针对的是安装程序（Velopack）放在应用旁边的小型启动器。自 1.1.6 起，这个启动器就是我们自己的，由本仓库构建（`crates/rf-launcher`），位于安装程序、便携版 zip 和每个已更新的副本中。我们仍在等待 SignPath Foundation 的代码签名证书，以便为每个版本签名。相关文件已提交给 Microsoft。详情和进展见 [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200)。如果 Defender 或浏览器删除了下载的文件，可以试试 [SourceForge 镜像](https://sourceforge.net/projects/rustyfiles/)：有多位用户反馈，同一版本从那里下载不会出现警告。
 
 > [!IMPORTANT]
 > **请只从本仓库的 [Releases](https://github.com/gelenmedya/rustyfiles/releases)、[rustyfiles.com](https://rustyfiles.com)（它会链接到这里）、其 [Scoop bucket](https://github.com/gelenmedya/scoop-rustyfiles) 或 [SourceForge 镜像](https://sourceforge.net/projects/rustyfiles/) 获取 rustyfiles。**
@@ -354,7 +354,7 @@ Dock、桌面、HyperSearch 和 DirectLook 目前仍仅在 Windows 上提供，H
 
 ## 安装
 
-> **请只从本仓库的 Releases、[rustyfiles.com](https://rustyfiles.com)、winget、Scoop 或 [SourceForge](https://sourceforge.net/projects/rustyfiles/) 下载 rustyfiles。** rustyfiles.org 等相似网站与我们无关：rustyfiles.org 分发的是带有隐藏挖矿程序的副本（[#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)）。
+> **请只从本仓库的 Releases、[rustyfiles.com](https://rustyfiles.com)、Scoop 或 [SourceForge](https://sourceforge.net/projects/rustyfiles/) 下载 rustyfiles。** rustyfiles.org 等相似网站与我们无关：rustyfiles.org 分发的是带有隐藏挖矿程序的副本（[#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)）。
 
 **Windows。** [下载 rustyfiles-win-Setup.exe](https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe)
 （约 50 MB），然后打开它。如果 Windows 提示“Windows 已保护你的电脑”，请点击 **更多信息**，再点击 **仍要运行**：安装程序尚未进行代码签名，

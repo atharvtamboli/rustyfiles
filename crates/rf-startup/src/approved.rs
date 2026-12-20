@@ -8,10 +8,16 @@
 //! | 2 | enabled | zero, or the moment it was switched on again (both seen) |
 //! | 6 | enabled | zero (seen) |
 //! | 3 | disabled | the moment it was switched off (seen) |
+//! | 1 | disabled | the moment it was switched off (seen on a reporter's PC, issue 3775) |
+//! | 7 | disabled | the moment it was switched off (seen on a reporter's PC, issue 3775) |
+//!
+//! 1 and 7 come from issue 3775 (Windows 11, 2026-12-19): `ut` and `EpicGamesLauncher` held `01000000` + a time and
+//! `SecurityHealth` held `07000000` + a time, and Settings > Apps > Startup showed all three as off. Before that they read as
+//! `Unknown` and the log said "approval-unknown" for programs the user had simply switched off.
 //!
 //! Anything else (another first DWORD, another length) is `Unknown`. The research note's rule "an odd first byte means disabled"
-//! (a different project's rule) was NOT adopted: with 7, 1 or 5 nobody here has seen what Windows writes, so those stay unknown and
-//! the plan (`plan.rs`) says out loud what it does with them.
+//! (a different project's rule) is NOT adopted as a rule: only the values somebody has seen Windows write are read, so 5, 0, 4 and
+//! the rest stay unknown and the plan (`plan.rs`) says out loud what it does with them.
 
 use super::model::Approval;
 
@@ -27,7 +33,7 @@ pub fn decode(bytes: &[u8]) -> Approval {
     let ft = (ft != 0).then_some(ft);
     match first {
         2 | 6 => Approval::Enabled { changed: ft },
-        3 => Approval::Disabled { since: ft },
+        1 | 3 | 7 => Approval::Disabled { since: ft },
         _ => Approval::Unknown,
     }
 }
@@ -69,6 +75,12 @@ mod tests {
         assert_eq!(decode(&value(2, 0x01dd_2918_20f7_f7f1)), Approval::Enabled { changed: Some(0x01dd_2918_20f7_f7f1) });
         assert_eq!(decode(&value(3, 0x01dc_b048_e34a_99c1)), Approval::Disabled { since: Some(0x01dc_b048_e34a_99c1) });
         assert_eq!(decode(&value(3, 0)), Approval::Disabled { since: None });
+        // issue 3775, a reporter's PC: 01 and 07 with a time, both shown as off in Settings > Apps > Startup
+        assert_eq!(decode(&[0x01, 0, 0, 0, 0xFA, 0xBD, 0xDE, 0x75, 0x26, 0x43, 0xDD, 0x01]), Approval::Disabled { since: Some(0x01dd_4326_75de_bdfa) });
+        assert_eq!(decode(&[0x07, 0, 0, 0, 0xC5, 0x0D, 0xD7, 0xDF, 0x96, 0x39, 0xDD, 0x01]), Approval::Disabled { since: Some(0x01dd_3996_dfd7_0dc5) });
+        // values nobody has seen stay unknown
+        assert_eq!(decode(&value(5, 0)), Approval::Unknown);
+        assert_eq!(decode(&value(0, 0)), Approval::Unknown);
     }
 
     #[test]
@@ -80,7 +92,7 @@ mod tests {
 
     #[test]
     fn unknown_layouts_are_unknown_and_never_guessed() {
-        for first in [0u32, 1, 4, 5, 7, 8, 0x0100_0003, u32::MAX] {
+        for first in [0u32, 4, 5, 8, 0x0100_0003, u32::MAX] {
             assert_eq!(decode(&value(first, 0)), Approval::Unknown, "first dword {first}");
         }
         assert_eq!(decode(&[]), Approval::Unknown);

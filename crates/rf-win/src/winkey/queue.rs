@@ -24,6 +24,8 @@ pub enum Posted {
     WinCombo(Combo),
     /// A key of the clipboard panel's list was pressed while it is open and was taken.
     ClipKey(ClipKey),
+    /// Ctrl+Shift+Esc was pressed while the interface wants it (`Shared::task_manager_on`) and its Esc was taken: open the task manager.
+    TaskManager,
 }
 
 /// The keys the clipboard panel takes while it is open (only pressed with no Ctrl, Alt, Shift or Windows key held).
@@ -111,6 +113,8 @@ const CODE_COMBO_TASK_VIEW: u32 = 23;
 /// Win+A and Win+N: the dock's control centre and notification panel.
 const CODE_COMBO_CONTROL_CENTRE: u32 = 24;
 const CODE_COMBO_NOTIFICATIONS: u32 = 25;
+/// Ctrl+Shift+Esc: the task manager (below the chord codes, which start at 0x20).
+const CODE_TASK_MANAGER: u32 = 26;
 
 fn effect_code(e: Effect) -> u32 {
     match e {
@@ -163,6 +167,7 @@ impl Posted {
             Posted::WinCombo(Combo::ControlCentre) => CODE_COMBO_CONTROL_CENTRE,
             Posted::WinCombo(Combo::Notifications) => CODE_COMBO_NOTIFICATIONS,
             Posted::ClipKey(k) => CODE_CLIP + k.index() as u32,
+            Posted::TaskManager => CODE_TASK_MANAGER,
             Posted::Chord { effect, seq } => (u32::from(seq) << 16) | (CODE_CHORD + effect_code(effect)),
         }
     }
@@ -185,6 +190,7 @@ impl Posted {
             CODE_COMBO_TASK_VIEW => Some(Posted::WinCombo(Combo::TaskView)),
             CODE_COMBO_CONTROL_CENTRE => Some(Posted::WinCombo(Combo::ControlCentre)),
             CODE_COMBO_NOTIFICATIONS => Some(Posted::WinCombo(Combo::Notifications)),
+            CODE_TASK_MANAGER => Some(Posted::TaskManager),
             c @ CODE_COMBO_APP..=14 => Some(Posted::WinCombo(Combo::App((c - CODE_COMBO_APP) as u8))),
             c @ CODE_CLIP..=0x48 => Some(Posted::ClipKey(ClipKey::ALL[(c - CODE_CLIP) as usize])),
             c if c >= CODE_CHORD => effect_of(c - CODE_CHORD).map(|effect| Posted::Chord { effect, seq: (v >> 16) as u16 }),
@@ -266,6 +272,12 @@ mod tests {
             assert_eq!(ClipKey::from_vk(k.vk()), Some(k));
         }
         assert_eq!(ClipKey::from_vk(0x41), None);
+    }
+
+    #[test]
+    fn the_task_manager_post_survives_the_trip_and_stays_clear_of_the_chord_codes() {
+        assert_eq!(Posted::decode(Posted::TaskManager.encode()), Some(Posted::TaskManager));
+        assert!(Posted::TaskManager.encode() < CODE_CHORD);
     }
 
     fn every_effect() -> Vec<Effect> {

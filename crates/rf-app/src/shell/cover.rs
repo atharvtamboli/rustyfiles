@@ -465,6 +465,13 @@ fn app_watch_wanted(cx: &App) -> bool {
     cx.try_global::<Settings>().is_some_and(|s| !s.desktop_live_wallpaper && !s.live_wallpaper_offered)
 }
 
+/// How long the live wallpaper look rests after `looks` looks found nothing: every 5 s for the first two minutes (a live wallpaper
+/// program starting with Windows beside us is caught at once, which is when it hangs looking for a host), then once a minute. For
+/// everyone who has no such program the look otherwise ran a full process snapshot 720 times an hour, forever.
+fn app_watch_wait(looks: u32) -> Duration {
+    if looks < 24 { Duration::from_secs(5) } else { Duration::from_secs(60) }
+}
+
 /// Turns live wallpaper support on by itself, once, when Wallpaper Engine or Lively runs beside the desktop cover.
 ///
 /// WHY (Discord, 2026-12-12: "the Dock shuts Wallpaper Engine down", "Lively is closing because of the dock"; tried here with
@@ -472,8 +479,9 @@ fn app_watch_wanted(cx: &App) -> bool {
 /// Wallpaper Engine went looking for one, sending messages to other programs' windows (NVIDIA's hidden OpenGL windows of Chrome,
 /// Steam and iCUE answered slowly), and hung; turned on, our host was there, it attached at once and drew behind the icons (78 MB,
 /// about 1% of one core). Beside Explorer the switch makes the cover transparent over Explorer's live wallpaper, which it hid
-/// (not tried here). The switch existed since 1.2.0, off, and nobody found it. Looked for every 5 s off the UI thread (a process
-/// snapshot, a few ms), only while the switch is off and this never happened; the user turning it off afterwards is final.
+/// (not tried here). The switch existed since 1.2.0, off, and nobody found it. Looked for off the UI thread (a process snapshot,
+/// a few ms; see `app_watch_wait` for the pace), only while the switch is off and this never happened; the user turning it off
+/// afterwards is final.
 fn ensure_app_watch(cx: &mut App) {
     let Some((generation, running)) = cx.try_global::<CoverHost>().map(|h| (h.generation, h.app_watch_running)) else { return };
     if running || !app_watch_wanted(cx) {
@@ -481,6 +489,7 @@ fn ensure_app_watch(cx: &mut App) {
     }
     cx.global_mut::<CoverHost>().app_watch_running = true;
     cx.spawn(async move |cx| {
+        let mut looks = 0u32;
         loop {
             let go_on = cx.update(|cx| {
                 let ours = cx.try_global::<CoverHost>().is_some_and(|h| h.generation == generation);
@@ -508,7 +517,8 @@ fn ensure_app_watch(cx: &mut App) {
                 });
                 continue;
             }
-            cx.background_executor().timer(Duration::from_secs(5)).await;
+            looks += 1;
+            cx.background_executor().timer(app_watch_wait(looks)).await;
         }
     })
     .detach();
@@ -998,7 +1008,7 @@ pub fn stop(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     // (explicit names: `use super::*` would bring in the toolkit's own `test` attribute through its glob and break `#[test]`)
-    use super::{ImportOutcome, MonitorInfo, MonitorSpec, Rect, RawPosition, RawView, ImportFailure, RowPatch, Spacing, Store, Settings, import_once, import_view_once, is_same_display, logical_bounds, row_patch};
+    use super::{ImportOutcome, MonitorInfo, MonitorSpec, Rect, RawPosition, RawView, ImportFailure, RowPatch, Spacing, Store, Settings, app_watch_wait, import_once, import_view_once, is_same_display, logical_bounds, row_patch};
     use super::source::Mode;
     use rf_core::desktop::geom::Size;
     use rf_core::desktop::items::ItemId;
@@ -1286,5 +1296,16 @@ mod tests {
         // beside Explorer with a still picture: as before
         assert_eq!(row_patch(false, false, true), RowPatch::WholeRow);
         assert_eq!(row_patch(false, false, false), RowPatch::Corners);
+    }
+
+    #[test]
+    fn the_live_wallpaper_look_rests_after_the_first_two_minutes() {
+        use std::time::Duration;
+        // the first 24 looks (two minutes at 5 s) keep the pace that catches a program starting with Windows
+        assert_eq!(app_watch_wait(1), Duration::from_secs(5));
+        assert_eq!(app_watch_wait(23), Duration::from_secs(5));
+        // after that a full process snapshot once a minute is enough: 60 an hour instead of 720
+        assert_eq!(app_watch_wait(24), Duration::from_secs(60));
+        assert_eq!(app_watch_wait(10_000), Duration::from_secs(60));
     }
 }

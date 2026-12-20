@@ -722,23 +722,10 @@ fn forget_in(map: &mut HashMap<String, Use>, picks: &mut Picks, key: Option<&str
 // ---------------------------------------------------------------------------------------------
 // Matching and ranking (pure)
 
-/// Lower case without Turkish / accented letters' marks: "Şarkı" and "sarki" match.
+/// Lower case without Turkish / accented letters' marks, through the shared search folding:
+/// "Şarkı" and "sarki" match, and an Arabic name folds the way the folder filter folds it.
 pub fn fold(s: &str) -> String {
-    s.chars()
-        .flat_map(char::to_lowercase)
-        .filter(|c| *c != '\u{307}')
-        .map(|c| match c {
-            'ş' => 's',
-            'ğ' => 'g',
-            'ü' | 'û' => 'u',
-            'ö' => 'o',
-            'ç' => 'c',
-            'ı' | 'î' => 'i',
-            'â' | 'á' | 'à' | 'ä' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            c => c,
-        })
-        .collect()
+    rf_core::entry::fold_search(s)
 }
 
 /// How well `name` matches the folded query `q`: whole name, start, start of a word, anywhere.
@@ -1291,6 +1278,12 @@ pub fn toggle(cx: &mut App) {
         }
         host(cx).window = None;
     }
+    // A full screen game or video keeps the screen: the hotkey stays closed over it (issue 4248). Closing an open
+    // window above still works. A maximised window is not full screen and still opens the search.
+    if rf_win::dock::fullscreen::foreground_is_fullscreen() {
+        log::info!("quick search: a full screen program is in front and the window stays closed");
+        return;
+    }
     let images = match host(cx).images.clone() {
         Some(i) => i,
         None => {
@@ -1520,6 +1513,22 @@ impl QuickSearch {
         let Some(item) = self.items.get(self.selected).cloned() else { return };
         let engine = cx.global::<Settings>().web_search;
         match (&item.target, how) {
+            (Target::App { id, name }, How::ShowInFolder) => {
+                // Ctrl+Enter on an app shows its program in its folder, as Start does (issue 4096: it started the app). The program
+                // is found on the shell thread; a Store app has none to show, and is not started instead
+                let app = rf_win::apps::App { id: id.clone(), name: name.clone() };
+                cx.spawn(async move |_, cx| {
+                    let loc = cx.background_executor().spawn(async move { rf_win::dock::startapps::location(&app) }).await;
+                    match loc {
+                        Some(p) => {
+                            let msg = format!("{}{}", crate::workspace::SELECT_HERE_PREFIX, p.display());
+                            let _ = cx.update(|cx| crate::workspace::route_ipc(msg, cx));
+                        }
+                        None => log::info!("quick search: the app has no program to show in its folder"),
+                    }
+                })
+                .detach();
+            }
             (Target::App { id, name }, _) => {
                 let app = rf_win::apps::App { id: id.clone(), name: name.clone() };
                 launch(move || {

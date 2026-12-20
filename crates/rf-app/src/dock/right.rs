@@ -482,14 +482,14 @@ impl RightIsland {
 
     /// A right click at `at` (the window's logical px): the island's menu for what is there (`island_menu`): the empty glass (or
     /// anywhere on the island with Shift held, or a plain right click on the overflow chevron), one of the island's own symbols, the
-    /// clock or the bell. Without Shift, a tray icon's right click is its program's, and the volume symbol's is the list of output
-    /// devices: nothing here.
+    /// clock or the bell. Without Shift, a tray icon's right click is its program's: nothing here. The volume symbol's right click
+    /// is its menu (sound settings, volume mixer) only with its switch on; off, it is the output devices (`open_output_devices`).
     fn right_click(&mut self, at: Point<Pixels>, shift: bool, cx: &mut Context<Self>) {
         let spot = if shift {
             super::island_menu::Spot::Glass
         } else {
             let Some(spot) = self.spot_at(at, true, cx) else { return };
-            if spot == super::island_menu::Spot::Status(Status::Volume) {
+            if spot == super::island_menu::Spot::Status(Status::Volume) && !volume_right_click_opens_menu(cx) {
                 return;
             }
             spot
@@ -912,7 +912,10 @@ fn show_desktop_strip(pal: Palette, k: f32, vertical: bool) -> impl IntoElement 
         .when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)).h(px((plan::SHOW_DESKTOP_W + plan::SIDE_PAD) * k)).mb(px(-plan::SIDE_PAD * k)).w(px(plan::BUTTON * k)))
         .flex_shrink_0()
         .rounded(px(3. * k))
-        .border_l_1()
+        // the hairline stands between the strip and the clock: on its left on a horizontal dock, on its top on a vertical one (a
+        // Discord report, 2026-12-19: on a right-side Dock the line ran down the strip's side)
+        .when(!vertical, |d| d.border_l_1())
+        .when(vertical, |d| d.border_t_1())
         .border_color(pal.separator().hsla())
         .hover(move |s| s.bg(pal.hover_fill().hsla()))
         .on_click(|_, _, _| crate::shell::keylayer::toggle_show_desktop())
@@ -1082,8 +1085,19 @@ fn open_volume(cx: &mut App) {
     }
 }
 
-/// A right click on the volume symbol: the output devices, to choose the one Windows plays to (issue 22). Our control centre opens
-/// with its list of them open; with Windows' own quick settings in use, it is Windows' sound page.
+/// Whether a right click on the volume symbol opens its menu: only with the switch "Ses simgesine sağ tık menüyü açsın" on
+/// (off by default, so the released right click, the output devices at once, stays).
+fn volume_right_click_opens_menu(cx: &App) -> bool {
+    volume_right_click_menu(cx.try_global::<crate::settings::Settings>().map(|s| s.dock_volume_right_click_menu))
+}
+
+/// The decision itself, apart from where the setting is read: no setting read yet is off, as the default is.
+fn volume_right_click_menu(setting: Option<bool>) -> bool {
+    setting.unwrap_or(false)
+}
+
+/// A right click on the volume symbol with the menu switch off: the output devices, to choose the one Windows plays to (issue 22).
+/// Our control centre opens with its list of them open; with Windows' own quick settings in use, it is Windows' sound page.
 fn open_output_devices(cx: &mut App) {
     if own_control_centre(cx) {
         super::panel::show_output_devices_on(MonId::HOME, cx);
@@ -1199,10 +1213,11 @@ impl Render for RightIsland {
                             super::tray_tip::press(cx);
                             me.status_down(which, e.click_count, cx)
                         }))
-                        // a right click on the volume symbol: the output devices, to choose from (Shift+Right-click opens the dock menu instead)
+                        // a right click on the volume symbol with its menu switch off: the output devices, to choose from
+                        // (Shift+Right-click opens the dock menu instead; switch on, the island menu handles it)
                         .when(which == Status::Volume, |d| {
                             d.on_mouse_up(MouseButton::Right, |ev: &MouseUpEvent, _, cx| {
-                                if !ev.modifiers.shift {
+                                if !ev.modifiers.shift && !volume_right_click_opens_menu(cx) {
                                     open_output_devices(cx);
                                 }
                             })
@@ -1310,6 +1325,13 @@ mod tests {
         assert_eq!(super::volume_after_notches(0.01, -1), 0.0);
         // a level between steps comes to the nearest step first
         assert_eq!(super::volume_after_notches(0.411, 1), 0.44, "0.411 is taken as the step 0.42, one notch up");
+    }
+
+    #[test]
+    fn the_volume_right_click_is_the_output_devices_unless_the_menu_is_asked_for() {
+        assert!(!super::volume_right_click_menu(None), "no setting read yet: off, as the default is");
+        assert!(!super::volume_right_click_menu(Some(false)), "switch off: today's right click");
+        assert!(super::volume_right_click_menu(Some(true)), "switch on: the menu");
     }
 
     #[test]
