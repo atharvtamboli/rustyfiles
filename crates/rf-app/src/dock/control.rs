@@ -186,6 +186,8 @@ pub struct Keys {
     pub thin_when_maximized: bool,
     /// Keep a maximised dock thin while the pointer is over it: the running dock changes its thin-state rule on reload.
     pub keep_thin_on_hover: bool,
+    /// The middle island always as low as the side islands: the running dock changes its thin-state rule on reload.
+    pub middle_low: bool,
     /// The thin middle island is also narrower (issue 998): the running dock lays itself out again when it reads the file.
     pub compact_when_thin: bool,
     /// The One bar's task buttons with window titles: the middle island lays itself out again.
@@ -221,6 +223,7 @@ pub struct Keys {
     pub shell: [bool; 6],
     /// The islands' corner radius: the running dock lays its islands out again.
     pub corner_radius: u8,
+    pub edge_gap: u8,
     /// The previews' size: read when a preview opens.
     pub preview_size: u8,
     /// Transparent desktop cover + shell-mode wallpaper host (issues #1310, #961, #332): must reach the running cover immediately.
@@ -276,6 +279,7 @@ impl Keys {
             gap_menu: s.dock_gap_menu,
             thin_when_maximized: s.dock_thin_when_maximized,
             keep_thin_on_hover: s.dock_keep_thin_on_hover,
+            middle_low: s.dock_middle_low,
             compact_when_thin: s.dock_compact_when_thin,
             window_titles: s.dock_window_titles,
             maximized_backdrop: s.dock_maximized_backdrop,
@@ -293,6 +297,7 @@ impl Keys {
             pins_main_only: s.dock_pins_main_only,
             shell: super::parts::run_flags(s),
             corner_radius: s.dock_corner_radius,
+            edge_gap: s.dock_edge_gap,
             preview_size: s.dock_preview_size,
             desktop_live_wallpaper: s.desktop_live_wallpaper,
             cursor_blur: (s.cursor_blur, s.cursor_blur_opacity, s.cursor_blur_length, s.cursor_blur_speed, s.cursor_blur_hide, s.cursor_shake),
@@ -706,6 +711,7 @@ mod tests {
             Settings { dock_gap_menu: true, ..base.clone() },
             Settings { dock_thin_when_maximized: false, ..base.clone() },
             Settings { dock_keep_thin_on_hover: true, ..base.clone() },
+            Settings { dock_middle_low: true, ..base.clone() },
             Settings { dock_compact_when_thin: true, ..base.clone() },
             Settings { dock_hyperfloat: true, ..base.clone() },
             Settings { dock_window_titles: true, ..base.clone() },

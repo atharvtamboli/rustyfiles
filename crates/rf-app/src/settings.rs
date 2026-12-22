@@ -1,26 +1,19 @@
-//! Persistent user settings (%APPDATA%\rustyfiles\settings.toml) as a GPUI global.
+//! Persistent user settings: the values live in the rf-settings crate; here is what a change does in the program.
 
-use std::path::PathBuf;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::Ordering;
 
 use gpui_kit::*;
-use serde::{Deserialize, Serialize};
 
-use crate::i18n::Lang;
+pub use rf_settings::*;
 #[cfg(target_os = "linux")]
 use crate::gpui_platform_windows;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum ThemePref {
-    #[default]
-    System,
-    Light,
-    Dark,
-    /// Pure black for OLED screens: black surfaces, white text, no see-through material (issue 45: "A true black background
-    /// (#000000). Pure white text (#FFFFFF)").
-    Black,
+/// What only the program can do with the settings: start them, and carry a change into the program's parts.
+pub(crate) trait SettingsExt {
+    /// The settings file read and brought up to date, and its side effects applied (the program's start).
+    fn load() -> Self;
+    fn apply_side_effects(&self);
+    fn apply_text_size(&self);
 }
 
 impl ThemePref {
@@ -3125,232 +3118,16 @@ impl Settings {
         // Taken before the migration, so a migrated value counts as this process's change and is written.
         *BASELINE.lock() = toml::Table::try_from(&s).ok();
         s.migrate();
+impl SettingsExt for Settings {
+    fn load() -> Self {
+        let s = Settings::load_raw();
         s.apply_side_effects();
         s
     }
 
-    /// For a process that only follows the file (the dock): the settings as the file has them now, brought up to date but with no
-    /// side effects yet (call [`Settings::apply_side_effects`] on the thread that wants them) and without touching the file. `None`
-    /// when the file is there but cannot be read or understood right now (locked, mid-edit): the caller keeps what it has.
-    /// Blocks briefly (the read retries a locked file): not for the UI thread.
-    pub fn load_readonly() -> Option<Self> {
-        Self::load_followed_with(false).map(|(s, _)| s)
-    }
-
-    /// Only `dismissed_update`, for the first thing `main` does (`installer::startup`): it needs that one value, and reading it
-    /// through [`Settings::load_readonly`] cost a full parse of the file before the second launch even forwarded.
-    pub fn dismissed_update_only() -> Option<String> {
-        let text = rf_core::read_config(&path()?).ok()?;
-        let table: toml::Table = toml::from_str(text.trim_start_matches('\u{feff}')).ok()?;
-        table.get("dismissed_update")?.as_str().map(str::to_string)
-    }
-
-    /// [`Settings::load_readonly`] and the file as it was read (in the table form a save produces, before the migration): for a process
-    /// that REPLACES its settings with the reload and so also has to move its baseline to this table ([`Settings::follow_file`]).
-    pub fn load_followed() -> Option<(Self, toml::Table)> {
-        Self::load_followed_with(true)
-    }
-
-    fn load_followed_with(want_file: bool) -> Option<(Self, toml::Table)> {
-        let mut s = match Self::read_file(false) {
-            FileRead::Read(s) => *s,
-            FileRead::Missing => Settings::default(),
-            FileRead::Bad => return None,
-        };
-        // (a caller that drops the table, `load_readonly`, does not pay for building it)
-        let file = if want_file { toml::Table::try_from(&s).unwrap_or_default() } else { toml::Table::new() };
-        s.migrate();
-        Some((s, file))
-    }
-
-    /// The process has replaced its settings with a [`Settings::load_followed`]: what the file held then is what it now knows. Without
-    /// this its next save would take every value the file got from another writer since start-up for its own change and write it back
-    /// over whatever the file has become meanwhile (see `settings_merge::follow`).
-    pub fn follow_file(file: toml::Table) {
-        crate::settings_merge::follow(&BASELINE, file);
-    }
-
-    /// The material the windows really have: the chosen one, or "Solid" on a Windows without materials. The setting itself is left
-    /// as it is (the same file may be read on a Windows 11 later).
-    pub fn backdrop_in_use(&self) -> BackdropPref {
-        if materials_available() || main_window_only(self.backdrop) { self.backdrop } else { BackdropPref::Solid }
-    }
-
-    /// Brings settings written by older versions up to date.
-    fn migrate(&mut self) {
-        // older files: "restore_session = false" means "start with a new tab"
-        if !self.restore_session && self.startup == StartupPref::Continue {
-            self.startup = StartupPref::NewTab;
-            self.restore_session = true;
-        }
-        // older files: "dock_hide_places = true" hid both the Recycle Bin and Downloads together
-        if self.dock_hide_places {
-            if !self.dock_hide_recycle_bin && !self.dock_hide_downloads {
-                self.dock_hide_recycle_bin = true;
-                self.dock_hide_downloads = true;
-            }
-            self.dock_hide_places = false;
-        }
-        // older files: "sidebar_bin_in_list = true" moves into the single placement choice (PR 847)
-        if self.sidebar_bin_in_list {
-            if self.sidebar_recycle_place == SidebarRecyclePlace::Bottom {
-                self.sidebar_recycle_place = SidebarRecyclePlace::List;
-            }
-            self.sidebar_bin_in_list = false;
-        }
-        // "details" was the default before 0.3.3, so it says nothing about a choice: move it
-        // once to "adaptive" (plain folders still open as details). Grid and columns stay.
-        if !self.adaptive_offered {
-            if self.default_view == DefaultView::Details {
-                self.default_view = DefaultView::Adaptive;
-            }
-            self.adaptive_offered = true;
-        }
-        // Running in the background became a new install's default in 1.2.0, but a file from before keeps the `false` the old default
-        // wrote into it, so nearly nobody who updated got the fast start, and the speed tests people shared showed the slow one. The file
-        // cannot tell "never touched" from "turned off"; what can: before 1.2.0 the switch was off unless someone turned it on, so a
-        // `false` from an install that began then is almost always the old default. Turned on once, with a notice that turns it off again
-        // in one click; kept off where it is a choice: an install that began with 1.2.0 or later, and anyone who answered the tip that
-        // offers it. Test copies never stamp a first start, so they are left alone (the speed test's cold copy keeps it off).
-        if !self.background_offered {
-            if !self.run_in_background && background_off_is_old_default(self.first_start_ms, &self.tips_done) {
-                self.run_in_background = true;
-                self.background_notice_due = true;
-            }
-            self.background_offered = true;
-        }
-        // The minimize flight became the default with the Dock on 2026-12-19 (the user's decision). Before, it was off by default, and a
-        // file that says `false` mostly says nothing more than that: on an install from before then it is turned on, once. The cost,
-        // which the user accepted: someone who had turned it off on purpose sees it on once and turns it off again.
-        if !self.flight_offered {
-            if !self.dock_minimize_flight && flight_off_is_old_default(self.first_start_ms) {
-                self.dock_minimize_flight = true;
-            }
-            self.flight_offered = true;
-        }
-        // The one dock switch (`dock/parts.rs`): a file with the dock on that came from before it and does not name a part cannot be
-        // told from "the user chose this" (a save writes only what changed, so the old `false` defaults were often never written), and
-        // nobody is given a keyboard hook or a hidden taskbar by an update: the parts it does not name are held off, the Dock page
-        // says so, and "Hepsini aç" clears it. The marker makes this happen once; the first save writes it and the held values.
-        if !self.dock_one_switch {
-            for field in std::mem::take(&mut self.parts_unnamed_in_old_file) {
-                if let Some(part) = crate::dock::parts::Part::from_field(&field) {
-                    part.set_own_value(self, false);
-                }
-            }
-            self.dock_one_switch = true;
-        }
-        self.parts_unnamed_in_old_file.clear();
-        // The New Year's decorations are off for everyone (2026-12-14): whoever had turned them on, from the strip that offered them or
-        // from Settings, finds them off once; turned on again in Settings, they stay on.
-        if !self.seasonal_reset_done {
-            self.seasonal_decor = false;
-            self.seasonal_reset_done = true;
-        }
-    }
-
-    /// Field by field: a value this version doesn't understand (a newer build's theme, a
-    /// mistyped enum) falls back to its default instead of resetting every setting. Only a
-    /// TOML syntax error fails.
-    fn parse_lenient(text: &str) -> Result<Settings, toml::de::Error> {
-        let table: toml::Table = toml::from_str(text)?;
-        // (before the loop takes the table apart) a file from before the one switch that has the dock on: which parts does it not name?
-        let unnamed: Vec<String> = if matches!(table.get("dock_enabled"), Some(toml::Value::Boolean(true))) && !table.contains_key("dock_one_switch") {
-            crate::dock::parts::Part::ALL.iter().map(|p| p.field()).filter(|f| !table.contains_key(*f)).map(str::to_string).collect()
-        } else {
-            Vec::new()
-        };
-        let mut base = toml::Table::try_from(Settings::default()).unwrap_or_default();
-        // A file that is valid as a whole (nearly every file) needs ONE deserialization. The key-by-key loop below costs a full
-        // deserialization and two table clones per key (about 170 keys in a real file, twice before the first paint), and is only
-        // needed to find which key is the bad one.
-        {
-            let mut whole = base.clone();
-            for (k, v) in &table {
-                whole.insert(k.clone(), v.clone());
-            }
-            if let Ok(mut s) = Settings::deserialize(toml::Value::Table(whole)) {
-                s.parts_unnamed_in_old_file = unnamed;
-                return Ok(s);
-            }
-        }
-        for (k, v) in table {
-            let mut trial = base.clone();
-            trial.insert(k.clone(), v);
-            if Settings::deserialize(toml::Value::Table(trial.clone())).is_ok() {
-                base = trial;
-            } else {
-                log::warn!("settings: ignoring invalid value for '{k}'");
-                // A part's own value that cannot be read holds the part OFF, not on: the default of these is true, and a typo must not
-                // install a keyboard hook or hide the taskbar. The Dock page lists it among the parts the file holds off.
-                if crate::dock::parts::Part::from_field(&k).is_some() {
-                    base.insert(k, toml::Value::Boolean(false));
-                }
-            }
-        }
-        let mut s = Settings::deserialize(toml::Value::Table(base)).unwrap_or_default();
-        s.parts_unnamed_in_old_file = unnamed;
-        Ok(s)
-    }
-
-    /// What `load` makes of a file's text (parsed, then brought up to date): for the tests of what an old file becomes.
-    #[cfg(test)]
-    pub(crate) fn parse_migrated(text: &str) -> Result<Settings, toml::de::Error> {
-        let mut s = Self::parse_lenient(text)?;
-        s.migrate();
-        Ok(s)
-    }
-
-    /// The four values the engine takes, cut to 0..=100.
-    pub fn hyperglass_look(&self) -> rf_win::glass::LookParams {
-        rf_win::glass::LookParams {
-            frost: f32::from(self.hg_frost.min(100)),
-            tint: f32::from(self.hg_tint.min(100)),
-            refraction: f32::from(self.hg_refraction.min(100)),
-            saturation: f32::from(self.hg_saturation.min(100)),
-        }
-    }
-
-    /// Back to the shipped look (the "Reset to defaults" button).
-    pub fn reset_hyperglass(&mut self) {
-        [self.hg_frost, self.hg_tint, self.hg_refraction, self.hg_saturation, self.hg_surface] = HG_DEFAULT;
-    }
-
-    /// Which items use Windows' icons in the preview pane: the independent override when set, otherwise [`Self::windows_placeholder_icons`].
-    pub fn effective_windows_preview_icons(&self) -> PlaceholderIconsPref {
-        self.windows_preview_icons.unwrap_or(self.windows_placeholder_icons)
-    }
-
-    /// Toggles `dock_backdrop_always`; turning it on while `dock_maximized_backdrop` is `Off` automatically selects `MergeBar`
-    /// in the same write so the full-width bar activates immediately (issue 984).
-    pub fn set_dock_backdrop_always(&mut self, on: bool) {
-        self.dock_backdrop_always = on;
-        if on && !self.dock_maximized_backdrop.is_on() {
-            self.dock_maximized_backdrop = DockMaximizedBackdrop::MergeBar;
-        }
-    }
-
-    /// Sets `dock_maximized_backdrop`, refusing `Off` while `dock_backdrop_always` is on.
-    pub fn set_dock_maximized_backdrop(&mut self, mode: DockMaximizedBackdrop) {
-        if mode.allowed_when_always(self.dock_backdrop_always) {
-            self.dock_maximized_backdrop = mode;
-        }
-    }
-
-    /// For "Import settings".
-    pub fn parse_lenient_pub(text: &str) -> Result<Settings, toml::de::Error> {
-        Self::parse_lenient(text)
-    }
-
-    /// Chooses the terminal. The profile and the arguments of the one chosen before go with it.
-    pub(crate) fn choose_terminal(&mut self, program: String) {
-        self.terminal_path = program;
-        self.terminal_profile.clear();
-        self.terminal_arguments.clear();
-    }
-
-    pub(crate) fn apply_side_effects(&self) {
+    fn apply_side_effects(&self) {
         rf_win::dock::layout::set_radius(self.dock_corner_radius as f32);
+        rf_win::dock::layout::set_edge_gap(self.dock_edge_gap as f32);
         rf_win::dock::preview::set_size(self.dock_preview_size.max(1) as f32 / 100.0);
         rf_win::dock::fullscreen::set_ignored_apps(&self.dock_fullscreen_ignored_apps);
         sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives, &self.index_clouds);
@@ -3460,47 +3237,50 @@ impl Settings {
         }
     }
 
-    /// Writes the settings file: only what THIS process changed since it read the file, on top of what the file holds now (a change
-    /// another writer made meanwhile survives, a key this build does not know survives, a process that changed nothing writes nothing).
-    /// The rule and its tests are in `settings_merge.rs`.
-    pub fn save(&self) {
-        // One writer at a time inside this process (saves come from several threads); other processes are kept apart by the file lock.
-        static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-        let _one = LOCK.lock();
-        let Some(p) = path() else { return };
-        let mine = match toml::Table::try_from(self) {
-            Ok(t) => t,
-            Err(e) => {
-                log::warn!("settings save: {e}");
-                return;
-            }
-        };
-        // (the baseline moves to what we hold once the save went through or needed no write; a save that did not happen keeps it, so the
-        // next one carries the same changes again)
-        crate::settings_merge::save_tracked(&BASELINE, &p, mine, || toml::Table::try_from(Settings::default()).unwrap_or_default());
+    fn apply_text_size(&self) {
+        TEXT_PERCENT.store(crate::themes::text_percent().unwrap_or(self.text_percent), Ordering::Relaxed);
     }
 }
 
-/// When 1.2.0, the first release that runs in the background by default, came out (Unix ms).
-const BACKGROUND_DEFAULT_SINCE_MS: i64 = 1_796_923_978_000;
-
-/// Whether "run in the background" being off says nothing about a choice (see `migrate`): the install began before it was the default,
-/// and the tip offering it was never answered.
-fn background_off_is_old_default(first_start_ms: i64, tips_done: &[String]) -> bool {
-    first_start_ms > 0 && first_start_ms < BACKGROUND_DEFAULT_SINCE_MS && !tips_done.iter().any(|t| t == "background")
+/// The renderer mode a process runs in. The dock (a process of its own, three small windows) is kept on the graphics card when the
+/// setting is Auto: under Auto a card that another program keeps busy (a video render) makes the renderer build a software device and
+/// move the islands to it, which costs seconds of CPU for windows that are a few hundred pixels wide. A user who chose the software
+/// renderer on purpose keeps it.
+pub(crate) fn renderer_mode(pref: RendererPref, dock: bool) -> gpui_platform_windows::hybrid::RendererMode {
+    use gpui_platform_windows::hybrid::RendererMode;
+    match pref {
+        RendererPref::Auto if dock => RendererMode::Gpu,
+        RendererPref::Auto => RendererMode::Auto,
+        RendererPref::Gpu => RendererMode::Gpu,
+        RendererPref::Cpu => RendererMode::Cpu,
+    }
 }
 
-/// When the minimize flight became the default (Unix ms, 2026-12-19 16:49 UTC).
-const FLIGHT_DEFAULT_SINCE_MS: i64 = 1_797_698_965_000;
-
-/// Whether the minimize flight being off says nothing about a choice (see `migrate`): the install began before it was the default. Test
-/// copies never stamp a first start and are left alone.
-fn flight_off_is_old_default(first_start_ms: i64) -> bool {
-    first_start_ms > 0 && first_start_ms < FLIGHT_DEFAULT_SINCE_MS
+/// What `RUSTYFILES_RENDERER` (`auto`, `gpu`, `cpu`: a try or a debugging run) says, if it is set to one of them.
+fn env_renderer_pref() -> Option<RendererPref> {
+    match std::env::var("RUSTYFILES_RENDERER").ok()?.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some(RendererPref::Auto),
+        "gpu" => Some(RendererPref::Gpu),
+        "cpu" => Some(RendererPref::Cpu),
+        _ => None,
+    }
 }
 
-/// What this process last knew the settings file to hold (see [`Settings::save`]); `None` before the first `load`.
-static BASELINE: crate::settings_merge::BaselineCell = parking_lot::Mutex::new(None);
+/// What the settings file text says about the renderer (`renderer = "cpu"`), Auto where it says nothing or something else.
+fn text_renderer_pref(text: &str) -> RendererPref {
+    match toml::from_str::<toml::Table>(text).ok().and_then(|t| t.get("renderer").and_then(|v| v.as_str()).map(str::to_owned)).as_deref() {
+        Some("gpu") => RendererPref::Gpu,
+        Some("cpu") => RendererPref::Cpu,
+        _ => RendererPref::Auto,
+    }
+}
+
+/// The mode to start in: `RUSTYFILES_RENDERER`, else the setting. Asked before the platform starts (the first window's device is
+/// made by it), so it reads the file itself, and only for that one key.
+pub fn start_renderer_mode(dock: bool) -> gpui_platform_windows::hybrid::RendererMode {
+    let pref = env_renderer_pref().unwrap_or_else(|| path().and_then(|p| std::fs::read_to_string(p).ok()).map_or(RendererPref::Auto, |t| text_renderer_pref(&t)));
+    renderer_mode(pref, dock)
+}
 
 /// Windows switched between light and dark. With the system's theme the toolkit's widgets (the tooltips' card, menus, inputs) must
 /// follow as our palette does: their colours were set once, by [`apply_component_theme`] at start, and a hover tooltip kept the
@@ -3839,6 +3619,28 @@ mod tests {
     }
 
     #[test]
+    fn the_snow_density_preset_becomes_the_amount_slider_once() {
+        // a file that chose a preset keeps that amount; the preset itself goes back to Normal
+        let light = super::Settings::parse_migrated("seasonal_snow_density = \"light\"\n").unwrap();
+        assert_eq!(light.snow().amount, 60);
+        assert_eq!(light.seasonal_snow_density, super::SnowDensity::Normal);
+        let heavy = super::Settings::parse_migrated("seasonal_snow_density = \"heavy\"\n").unwrap();
+        assert_eq!(heavy.snow().amount, 220);
+        // Normal, or no preset at all, gets the new default snow
+        let plain = super::Settings::parse_migrated("seasonal_snow_density = \"normal\"\n").unwrap();
+        assert_eq!(plain.snow(), super::SnowConfig::default());
+        assert_eq!(super::Settings::parse_migrated("").unwrap().snow(), super::SnowConfig::default());
+        // a slider choice already in the file wins over the preset, and survives a save and a load
+        let set = super::Settings::parse_migrated("seasonal_snow_density = \"light\"\nseasonal_snow_amount = 250\nseasonal_snow_size = 150\n").unwrap();
+        assert_eq!((set.snow().amount, set.snow().size), (250, 150));
+        let back = super::Settings::parse_migrated(&toml::to_string_pretty(&set).unwrap()).unwrap();
+        assert_eq!(back.snow(), set.snow());
+        // values past the ranges are cut when read, not when saved
+        let wild = super::Settings::parse_migrated("seasonal_snow_amount = 9000\nseasonal_snow_speed = 9000\n").unwrap();
+        assert_eq!((wild.snow().amount, wild.snow().speed), (320, 250));
+    }
+
+    #[test]
     fn the_new_years_decorations_are_turned_off_once() {
         let mut s = super::Settings::parse_lenient("seasonal_decor = true\n").unwrap();
         s.migrate();
@@ -4163,30 +3965,6 @@ show_hidden = true").unwrap();
     }
 }
 
-/// Where data that can be rebuilt lives (remembered folder sizes): `%LOCALAPPDATA%\rustyfiles`,
-/// or `RUSTYFILES_CONFIG_DIR` when set, so test copies keep their data apart.
-pub fn local_data_dir() -> Option<std::path::PathBuf> {
-    if let Some(d) = std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()) {
-        return Some(std::path::PathBuf::from(d));
-    }
-    // the portable copy keeps everything in its own folder (issue 71)
-    if let Some(d) = rf_win::portable::data_dir() {
-        return Some(d);
-    }
-    dirs::data_local_dir().map(|d| d.join("rustyfiles"))
-}
-
-/// `%APPDATA%\rustyfiles`, or `RUSTYFILES_CONFIG_DIR` when set (portable use, tests).
-pub fn app_dir() -> Option<std::path::PathBuf> {
-    if let Some(d) = std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()) {
-        return Some(std::path::PathBuf::from(d));
-    }
-    // the portable copy: its own `data` folder (`rf_win::portable`, issue 71)
-    if let Some(d) = rf_win::portable::data_dir() {
-        return Some(d);
-    }
-    dirs::config_dir().map(|d| d.join("rustyfiles"))
-}
 
 /// Arguments typed as one text, as the list a program gets (the toolbar commands' reading). An empty list for a text Windows cannot read.
 pub(crate) fn argument_list(text: &str) -> Vec<String> {
@@ -4924,6 +4702,14 @@ dock_own_notifications = 3
         assert!(!older.tc_confirm_ops);
         let custom = Settings { tc_confirm_ops: true, ..Default::default() };
         assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().tc_confirm_ops);
+    }
+
+    #[test]
+    fn tc_arrows_unmark_default_off_and_round_trip() {
+        assert!(!Settings::default().tc_arrows_unmark);
+        assert!(!Settings::parse_lenient("tc_keys = true\n").unwrap().tc_arrows_unmark);
+        let custom = Settings { tc_arrows_unmark: true, ..Default::default() };
+        assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().tc_arrows_unmark);
     }
 
     #[test]
